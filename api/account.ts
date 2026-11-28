@@ -19,10 +19,13 @@
  */
 
 import { handleRegister } from '../customerRegistration.js';
+import { handleMyHorecaPrices } from '../horecaPrices.js';
 
 type Reply = { status: number; body: unknown };
 const ACTIONS: Record<string, (body: unknown) => Promise<Reply>> = {
   register: (b) => handleRegister(b),
+  // Stage 4: the caller's own HoReCa rates, from Supabase.
+  'horeca-prices': (b) => handleMyHorecaPrices(b),
   // Loaded only when called: the staff module pulls in firebase-admin, and
   // registration must keep working even if that package cannot load here.
   'staff-token': async (b) => (await import('../staffPhoneAuth.js')).handleStaffToken(b),

@@ -283,3 +283,74 @@ export function safeSubtractQuantity(current: number, step: number, isDiscrete: 
   return Math.max(minQty, result);
 }
 
+
+/**
+ * Remembered-rate records (the Firestore document shape, which the server
+ * still returns: horecaPrices.ts rowToRateDoc) into the lookup table
+ * resolveHorecaSubunitPrice reads: keys by product id, pack size and name.
+ * Moved here from src/lib/horecaPrices.ts so it can be tested without a browser.
+ */
+export function rateDocsToLookup(docs: any[]): Record<string, any> {
+  const map: Record<string, any> = {};
+  docs.forEach(d => {
+    const data = typeof d.data === 'function' ? d.data() : d;
+    if (!data || typeof data.price !== 'number') return;
+    const price = data.price;
+    const unit = data.unit ? String(data.unit).trim() : '';
+    const basePrice = typeof data.basePrice === 'number' && data.basePrice > 0 ? data.basePrice : undefined;
+
+    if (data.productId) {
+      const rawPid = String(data.productId).trim();
+      const lowerPid = rawPid.toLowerCase();
+      map[rawPid] = price;
+      map[lowerPid] = price;
+
+      if (basePrice) {
+        map[`${rawPid}__basePrice`] = basePrice;
+        map[`${lowerPid}__basePrice`] = basePrice;
+      }
+      if (unit) {
+        map[`${rawPid}__unit`] = unit;
+        map[`${lowerPid}__unit`] = unit;
+        map[`${rawPid}-${unit}`] = price;
+        map[`${lowerPid}-${unit.toLowerCase()}`] = price;
+      }
+
+      const basePid = rawPid.split('-')[0];
+      if (basePid) {
+        const lowerBasePid = basePid.toLowerCase();
+        map[basePid] = basePrice || price;
+        map[lowerBasePid] = basePrice || price;
+        if (basePrice) {
+          map[`${basePid}__basePrice`] = basePrice;
+          map[`${lowerBasePid}__basePrice`] = basePrice;
+        }
+        if (unit) {
+          map[`${basePid}__unit`] = unit;
+          map[`${lowerBasePid}__unit`] = unit;
+          map[`${basePid}-${unit}`] = price;
+          map[`${lowerBasePid}-${unit.toLowerCase()}`] = price;
+        }
+      }
+    }
+
+    if (data.productName) {
+      const rawPname = String(data.productName).trim();
+      const lowerPname = rawPname.toLowerCase();
+      map[rawPname] = price;
+      map[lowerPname] = price;
+
+      if (basePrice) {
+        map[`${rawPname}__basePrice`] = basePrice;
+        map[`${lowerPname}__basePrice`] = basePrice;
+      }
+      if (unit) {
+        map[`${rawPname}__unit`] = unit;
+        map[`${lowerPname}__unit`] = unit;
+        map[`${rawPname}-${unit}`] = price;
+        map[`${lowerPname}-${unit.toLowerCase()}`] = price;
+      }
+    }
+  });
+  return map;
+}

@@ -5,9 +5,8 @@ import { useCart, Product } from '../store/useCart';
 import Markdown from 'react-markdown';
 import { motion, AnimatePresence } from 'motion/react';
 import toast from 'react-hot-toast';
-import { listChats, saveChat, deleteChat, saveRecipe, deleteSavedRecipe } from '../lib/recipeStore';
-import { useAuth, db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { collection, addDoc, deleteDoc, doc, getDoc, setDoc, query, orderBy, getDocs } from 'firebase/firestore';
+import { listChats, saveChat, deleteChat, saveRecipe, deleteSavedRecipe, NoCustomerSessionError } from '../lib/recipeStore';
+import { useAuth } from '../lib/firebase';
 import { useSearchParams } from 'react-router-dom';
 import { SEO } from '../components/SEO';
 
@@ -896,8 +895,10 @@ export function RecipeAI() {
         toast.success('Recipe saved to favorites!');
       }
     } catch (err) {
-      handleFirestoreError(err, savedRecipeIds[msgId] ? OperationType.DELETE : OperationType.CREATE, 'users/savedRecipes');
-      toast.error('Failed to save recipe');
+      // Used to go through handleFirestoreError, which throws, so this message
+      // never showed and the failure escaped the handler.
+      console.error('[RECIPES] saving or removing a recipe failed:', err);
+      toast.error(err instanceof NoCustomerSessionError ? err.message : 'Failed to save recipe');
     } finally {
       setSavingMsgId(null);
     }

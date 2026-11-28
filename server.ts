@@ -15,6 +15,7 @@ import { registerReviews } from './reviews';
 import { registerAdminPoints } from './adminPoints';
 import { registerOrderAdminSync } from './orderAdminSync';
 import { registerOrderAdmin } from './orderAdmin';
+import { registerHorecaPrices } from './horecaPrices';
 import { handleStaffToken } from './staffPhoneAuth';
 import { handleRegister } from './customerRegistration';
 import { generateMetaFeedXml } from './src/lib/metaFeedGenerator';
@@ -608,6 +609,10 @@ Format your output exactly as a JSON object with these keys:
   // so a dashboard tab still open on the old build keeps its edits reaching
   // the customer. Remove it once Stage 3 has been live for a while.
   registerOrderAdmin(app);
+
+  // Stage 4: HoReCa remembered rates, read by the customer and saved by staff,
+  // in Supabase. See horecaPrices.ts.
+  registerHorecaPrices(app);
 
   // Phone sign-in steps. Same handlers api/account.ts serves on Vercel.
   app.post('/api/account/staff-token', async (req, res) => {

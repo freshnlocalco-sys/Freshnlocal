@@ -24,6 +24,7 @@
 import { handleAwardPoints, handleAwardOrderPoints } from '../adminPoints.js';
 import { handleMirrorRequest } from '../catalogueMirror.js';
 import { handleCatalogueWrite } from '../catalogueWrite.js';
+import { handleSaveHorecaPrice } from '../horecaPrices.js';
 
 type Reply = { status: number; body: unknown };
 const ACTIONS: Record<string, (body: unknown) => Promise<Reply>> = {
@@ -36,6 +37,8 @@ const ACTIONS: Record<string, (body: unknown) => Promise<Reply>> = {
   ),
   // Stage 2: admin product and settings writes, straight to Supabase.
   'catalogue-write': (b) => handleCatalogueWrite(b),
+  // Stage 4: staff save a customer's HoReCa rate, to Supabase.
+  'horeca-price': (b) => handleSaveHorecaPrice(b),
 };
 
 /** The action from the rewrite's ?action=, or the URL's last part as a fallback. */

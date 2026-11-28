@@ -662,3 +662,9 @@ After release:
 Checkout no longer writes a Firestore copy. The admin dashboard lists and changes orders through `POST /api/orders/admin` (`orderAdmin.ts`), and the new-order alert polls the same route. The Firestore email poller is gone from `emailTriggers.ts`, so `npm run dev` no longer emails anybody on its own. Order emails are now sent where an order changes, only when `ORDER_EMAILS=on`. Design, threat model, test results and release steps are in **STAGE3_ORDERS.md**.
 
 Found while building it: a copy of `server.ts` has been running somewhere and emailing customers. The only setter of `confirmationEmailSent` is the poller, and it is set on almost every order up to 22 Nov, yet Vercel never runs it. Find it before release (STAGE3_ORDERS.md, release step 1).
+
+---
+
+# Stage 4: HoReCa rates and saved recipes (built 28 Nov 2026, not released)
+
+HoReCa remembered rates are read and saved through the server (`horecaPrices.ts`) against `web_horeca_prices`; the recipe store no longer falls back to Firestore for staff. Supabase's rates are a 26 Oct snapshot, so `scripts/syncHorecaPricesFromFirestore.ts` must catch up the newer Firestore rates before release. Details in **STAGE4_HORECA_RECIPES.md**.
