@@ -1,7 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut as firebaseSignOut, onAuthStateChanged, User as FirebaseUser, signInWithEmailAndPassword, createUserWithEmailAndPassword, updateProfile, sendPasswordResetEmail } from 'firebase/auth';
 import { getFirestore, doc, getDoc, setDoc, serverTimestamp, getDocFromServer, onSnapshot } from 'firebase/firestore';
-import { getStorage } from 'firebase/storage';
 import { create } from 'zustand';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { claimAuth, releaseAuth, ownedByOther } from './authSession';
@@ -15,16 +14,8 @@ import { saveProfileFields, saveAddresses } from './customerProfile';
 
 export const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const storage = getStorage(app);
-
-// Use a dynamically computed fallback storage bucket (appspot.com vs firebasestorage.app) to ensure reliability
-const primaryBucket = firebaseConfig.storageBucket || "";
-const projectId = firebaseConfig.projectId || "freshnlocal-4a420";
-let fallbackBucketUrl = `gs://${projectId}.appspot.com`;
-if (primaryBucket.endsWith('.appspot.com')) {
-  fallbackBucketUrl = `gs://${primaryBucket.replace('.appspot.com', '.firebasestorage.app')}`;
-}
-export const fallbackStorage = getStorage(app, fallbackBucketUrl);
+// Firebase Storage is no longer used (Stage 6, STAGE6_IMAGES.md): images live
+// in Supabase Storage, bucket web-images. See src/lib/imageUpload.ts.
 
 // Standard Firestore initialization with custom database ID from config
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId || "ai-studio-6ec7829e-2bd5-4dd4-9c99-1e64c572ed67");

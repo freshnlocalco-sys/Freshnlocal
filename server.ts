@@ -16,6 +16,7 @@ import { registerAdminPoints } from './adminPoints';
 import { registerOrderAdminSync } from './orderAdminSync';
 import { registerOrderAdmin } from './orderAdmin';
 import { registerHorecaPrices } from './horecaPrices';
+import { registerImageUpload } from './imageUpload';
 import { handleStaffToken } from './staffPhoneAuth';
 import { handleRegister } from './customerRegistration';
 import { generateMetaFeedXml } from './src/lib/metaFeedGenerator';
@@ -613,6 +614,9 @@ Format your output exactly as a JSON object with these keys:
   // Stage 4: HoReCa remembered rates, read by the customer and saved by staff,
   // in Supabase. See horecaPrices.ts.
   registerHorecaPrices(app);
+
+  // Stage 6: image uploads go to Supabase Storage via a signed address. See imageUpload.ts.
+  registerImageUpload(app);
 
   // Phone sign-in steps. Same handlers api/account.ts serves on Vercel.
   app.post('/api/account/staff-token', async (req, res) => {

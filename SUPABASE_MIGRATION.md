@@ -668,3 +668,9 @@ Found while building it: a copy of `server.ts` has been running somewhere and em
 # Stage 4: HoReCa rates and saved recipes (built 28 Nov 2026, not released)
 
 HoReCa remembered rates are read and saved through the server (`horecaPrices.ts`) against `web_horeca_prices`; the recipe store no longer falls back to Firestore for staff. Supabase's rates are a 26 Oct snapshot, so `scripts/syncHorecaPricesFromFirestore.ts` must catch up the newer Firestore rates before release. Details in **STAGE4_HORECA_RECIPES.md**.
+
+---
+
+# Stage 6: images to Supabase Storage (built 28 Nov 2026, not released, nothing copied yet)
+
+Dashboard uploads go to the public bucket `web-images` through a staff-only signed upload address (`imageUpload.ts`); Firebase Storage is gone from the code. `scripts/moveImagesToSupabase.ts` copies the 406 existing images (233.5 MB) and rewrites links in web_products, web_settings, web_recipe_chats and the ERP's products table, with an undo map. Details in **STAGE6_IMAGES.md**.

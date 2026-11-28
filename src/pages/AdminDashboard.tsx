@@ -1,13 +1,13 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { useAuth, auth, db, handleFirestoreError, OperationType, isQuotaError, storage, fallbackStorage, AppUser } from '../lib/firebase';
+import { useAuth, auth, db, handleFirestoreError, OperationType, isQuotaError, AppUser } from '../lib/firebase';
 import { collection, query, getDocs, doc, updateDoc, deleteDoc } from 'firebase/firestore';
 // Stage 2: every catalogue write goes through the server, straight to Supabase.
 import { upsertProducts, patchProducts, patchProduct, deleteProducts, writeSetting, newClientProductId } from '../lib/catalogueWrite';
 import { fetchCatalogue } from '../lib/catalogue';
 import { fetchWebSetting } from '../lib/webSettings';
 import { fetchAllReviews, awardOrderPoints } from '../lib/reviews';
-import { ref, uploadString, uploadBytes, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
+import { uploadImage, type ImageFolder } from '../lib/imageUpload';
 import { Package, Users, ShoppingBag, Plus, Minus, Trash2, Upload, Download, FileSpreadsheet, Sparkles, Sliders, Check, FileText, Edit2, ChevronDown, ChevronUp, Filter, Calendar, TrendingUp, X, Star, Globe, GripVertical, Search, Calculator, Mail, Gift, Printer, Hash, PowerOff, RotateCcw, Ban, EyeOff, CheckCircle2, AlertCircle, Eye, Tag } from 'lucide-react';
 import { Product } from '../store/useCart';
 import { saveCustomerHorecaPrice } from '../lib/horecaPrices';
@@ -734,28 +734,6 @@ export function AdminDashboard() {
     fixOrphanedProducts();
   }, [products.length, user]);
 
-  useEffect(() => {
-    // 4. Audit and Log Firebase Storage initialization at runtime
-    try {
-      const appName = storage?.app?.name || "NONE/Unknown";
-      const projectIdVal = storage?.app?.options?.projectId || "NONE/Unknown";
-      const bucketName = storage?.app?.options?.storageBucket || "NONE/Unknown";
-      const storageExists = typeof storage !== 'undefined' && storage !== null;
-      
-      console.log(`[Storage Audit] Runtime Configuration Debug Check:
-- Firebase App Name: ${appName}
-- Project ID (projectId): ${projectIdVal}
-- Storage Bucket (storageBucket): gs://${bucketName}
-- Storage Instance initialized: ${storageExists}`);
-
-      if (!storageExists) {
-        console.error('[Storage Audit] FAIL: Firebase Storage is null or undefined!');
-      }
-    } catch (err: any) {
-      console.error('[Storage Audit] FAIL: Exception during storage diagnostics check:', err);
-    }
-  }, [storage]);
-
   const dataURLtoBlob = (dataurl: string): Blob => {
     try {
       const arr = dataurl.split(',');
@@ -1026,21 +1004,7 @@ export function AdminDashboard() {
           
           try {
             const blobToUpload = dataURLtoBlob(base64Img);
-            const originalPath = `products/${productId}/original`;
-            let mainUrl = '';
-
-            try {
-              // Try primary storage bucket
-              const storageRef = ref(storage, originalPath);
-              await uploadBytesResumable(storageRef, blobToUpload);
-              mainUrl = await getDownloadURL(storageRef);
-            } catch (primaryStorageErr) {
-              console.warn(`[Migration] Primary storage upload failed for product ${productId}. Retrying with fallback storage bucket...`, primaryStorageErr);
-              // Retry using fallback storage bucket
-              const storageRef = ref(fallbackStorage, originalPath);
-              await uploadBytesResumable(storageRef, blobToUpload);
-              mainUrl = await getDownloadURL(storageRef);
-            }
+            const mainUrl = await uploadImage(blobToUpload, 'products', { fileName: `${productId}-original` });
 
             await patchProduct(productId, { imageUrl: mainUrl });
 
@@ -3214,84 +3178,27 @@ export function AdminDashboard() {
       };
     }
 
+    // Stage 6: Supabase Storage (bucket web-images) through a signed upload
+    // address the server hands to staff only. See src/lib/imageUpload.ts.
     const uploadStartTime = performance.now();
-    const originalPath = `${pathPrefix}/${Date.now()}_${file.name}`;
-    let mainUrl = '';
+    const mainUrl = await uploadImage(file, pathPrefix as ImageFolder, { onProgress });
+    const uploadCompleteTime = performance.now();
+    uploadedUrlsCache.current[cacheKey] = mainUrl;
 
-    try {
-      const storageRef = ref(storage, originalPath);
-      const uploadTask = uploadBytesResumable(storageRef, file);
-      
-      await new Promise<void>((resolve, reject) => {
-        uploadTask.on(
-          'state_changed',
-          (snapshot) => {
-            const progress = (snapshot.bytesTransferred / snapshot.totalBytes) * 100;
-            if (onProgress) onProgress(progress);
-          },
-          (error) => reject(error),
-          () => resolve()
-        );
-      });
-      
-      const uploadCompleteTime = performance.now();
-      mainUrl = await getDownloadURL(storageRef);
-      const urlRetrievalCompleteTime = performance.now();
-      
-      uploadedUrlsCache.current[cacheKey] = mainUrl;
-
-      return {
-        url: mainUrl,
-        timing: {
-          fileName: file.name,
-          fileSizeKB: file.size / 1024,
-          selectTime,
-          uploadStartTime,
-          uploadCompleteTime,
-          urlRetrievalCompleteTime,
-          uploadDurationMs: uploadCompleteTime - uploadStartTime,
-          urlRetrievalDurationMs: urlRetrievalCompleteTime - uploadCompleteTime,
-          totalUploadDurationMs: urlRetrievalCompleteTime - selectTime
-        }
-      };
-    } catch (primaryStorageErr) {
-      console.warn(`Primary storage upload failed. Retrying with fallback storage bucket...`, primaryStorageErr);
-      const storageRef = ref(fallbackStorage, originalPath);
-      const uploadTask = uploadBytesResumable(storageRef, file);
-      
-      await new Promise<void>((resolve, reject) => {
-        uploadTask.on(
-          'state_changed',
-          (snapshot) => {
-            const progress = (snapshot.bytesTransferred / snapshot.totalBytes) * 100;
-            if (onProgress) onProgress(progress);
-          },
-          (error) => reject(error),
-          () => resolve()
-        );
-      });
-      
-      const uploadCompleteTime = performance.now();
-      mainUrl = await getDownloadURL(storageRef);
-      const urlRetrievalCompleteTime = performance.now();
-      
-      uploadedUrlsCache.current[cacheKey] = mainUrl;
-
-      return {
-        url: mainUrl,
-        timing: {
-          fileName: file.name,
-          fileSizeKB: file.size / 1024,
-          selectTime,
-          uploadStartTime,
-          uploadCompleteTime,
-          urlRetrievalCompleteTime,
-          uploadDurationMs: uploadCompleteTime - uploadStartTime,
-          urlRetrievalDurationMs: urlRetrievalCompleteTime - uploadCompleteTime,
-          totalUploadDurationMs: urlRetrievalCompleteTime - selectTime
-        }
-      };
-    }
+    return {
+      url: mainUrl,
+      timing: {
+        fileName: file.name,
+        fileSizeKB: file.size / 1024,
+        selectTime,
+        uploadStartTime,
+        uploadCompleteTime,
+        urlRetrievalCompleteTime: uploadCompleteTime,
+        uploadDurationMs: uploadCompleteTime - uploadStartTime,
+        urlRetrievalDurationMs: 0,
+        totalUploadDurationMs: uploadCompleteTime - selectTime
+      }
+    };
   };
 
   const processImageFile = async (file: File, callback: (url: string) => void, _cropSquare: boolean = false) => {
@@ -5579,7 +5486,7 @@ export function AdminDashboard() {
                     <Sparkles className="w-4 h-4 sm:w-5 sm:h-5 text-amber-500" /> Cloud Storage Migrate
                   </h3>
                   <p className="text-muted-foreground text-[9px] sm:text-xxs font-semibold leading-relaxed">
-                    Optimize database storage by shifting embedded base64 product images into secure Firebase Cloud Storage buckets. This prevents slow loads and memory crashes.
+                    Optimize database storage by shifting embedded base64 product images into image storage. This prevents slow loads and memory crashes.
                   </p>
                 </div>
 

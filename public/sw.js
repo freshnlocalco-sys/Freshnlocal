@@ -95,7 +95,9 @@ self.addEventListener('fetch', (event) => {
   }
 
   // 3. Handle Product Images & Static Assets (Cache-First with Network Fallback)
-  if (url.pathname.match(/\.(png|jpg|jpeg|svg|gif|webp|css|js|ico)$/) || url.hostname.includes('firebasestorage.googleapis.com')) {
+  // Images moved from Firebase Storage to Supabase Storage (Stage 6); both are
+  // matched while old links may still be cached.
+  if (url.pathname.match(/\.(png|jpg|jpeg|svg|gif|webp|css|js|ico)$/) || url.hostname.includes('firebasestorage.googleapis.com') || url.pathname.startsWith('/storage/v1/object/public/web-images/')) {
     event.respondWith(
       (async () => {
         const cache = await caches.open(CACHE_NAME);
