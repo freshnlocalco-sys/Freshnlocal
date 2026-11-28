@@ -607,21 +607,27 @@ Unrelated gap noticed while looking: the client calls
 
 Decision on 28 Nov 2026: remove all of Firebase (Firestore, Auth, Storage), one stage at a time. The stages are: read-only parts, then admin writes, orders, HORECA prices and recipes, staff sign-in, Storage, and finally the packages.
 
-## The catalogue had drifted for a month
+## The catalogue drift, and what actually caused it
 
-On 28 Nov the storefront read `web_products`, but nothing had been written there since 28 Oct. Admin edits reached Firestore only. Measured:
+On 28 Nov the storefront read `web_products`, but nothing had been written there since 28 Oct. Measured:
 - Firestore had 472 products and Supabase 449.
 - 25 products existed only in Firestore, 22 of them active.
 - 288 shared products differed, all with Firestore newer: 97 prices, 31 stock flags, 43 activations and 209 categories.
 
-The per-edit mirror (`/api/admin/mirror-catalogue`) is not reaching Supabase in production. The cause is still being diagnosed from the Vercel logs.
+**Corrected cause (traced the same day).** The mirror was not broken. It had never run in production:
+- The Supabase catalogue reads and the mirror were built on `dev` on 28 Oct (82500ed).
+- Production stayed on `main` builds without them (8a96b8b, 12 Nov) and kept reading Firestore, so the live shop was correct throughout November.
+- The 27 Nov release (7b76fec, 10:29 IST) shipped both. From then on, the live shop read a Supabase copy last filled on 28 Oct.
+- The newest admin product edit in Firestore is 26 Nov 08:38 UTC, before that release. So the production mirror had not had a single edit to copy, and is untested rather than known to be failing.
 
-Fixed by hand, with approval:
+The admin rows in `web_users` are present and live (6 admin, 1 horeca_admin), so the mirror's admin check would pass for those accounts. Production also has `SUPABASE_URL` and the service role key, because `/api/orders/create` uses both and created orders on 27 and 28 Nov.
+
+The shop was therefore out of date for about a day, 27 Nov 10:29 IST until the resync on 28 Nov. Fixed by hand, with approval:
 - Backed up all three tables to `../backup-catalogue-2026-11-28/`.
 - Ran `node scripts/syncCatalogueToSupabase.mjs --apply`.
 - Checked the stores against each other afterwards.
 
-**It will drift again on every admin edit until the mirror is fixed or Stage 2 lands.**
+**Next check:** make one admin edit in production and confirm the row's `updated_at` moves in `web_products`.
 
 Two things came out of the resync:
 - **Duplicate options:** `catalogueTransform.mjs` now keeps only the first option in a given unit. The unique index `uq_web_product_variants_unit_live` refused Papdi Mix's duplicate "500 g" and failed the first run after the products were written.
