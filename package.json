@@ -12,7 +12,8 @@
     "postbuild": "node scripts/generate-meta.js",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "tsx --test catalogueWrite.test.ts"
   },
   "dependencies": {
     "@babel/parser": "^8.0.4",

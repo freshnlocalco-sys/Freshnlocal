@@ -6,6 +6,7 @@ import { notifySignOutSuccess, notifyPasswordResetSuccess, getHumanAuthErrorMess
 import { currentOwner } from '../lib/authSession';
 import { listSavedRecipes, deleteSavedRecipe } from '../lib/recipeStore';
 import { collection, query, where, getDocs, orderBy, deleteDoc, doc, getDoc } from 'firebase/firestore';
+import { fetchProductById } from '../lib/catalogue';
 import { Package, ShieldAlert, Award, ChevronRight, ShoppingBag, Calendar, Activity, Key, LogOut, Heart, Trash2, ChefHat, Building2, RotateCcw, Pencil, Check, X, User, Lock, Mail, ArrowRight, ShieldCheck, Loader2 } from 'lucide-react';
 import { useNavigate, Link, useLocation } from 'react-router-dom';
 import { trackFirestoreRead } from '../lib/cacheManager';
@@ -98,12 +99,12 @@ export function Profile() {
 
         if (product.id) {
           try {
-            const docRef = doc(db, 'products', product.id);
-            const docSnap = await getDoc(docRef);
-            if (docSnap.exists()) {
-              const data = docSnap.data();
-              if (data.inStock !== false) {
-                addItem({ id: product.id, ...data } as any, qty);
+            // The live product from Supabase, so the cart gets today's price.
+            // Firestore is frozen since Stage 2 and would add a stale one.
+            const data = await fetchProductById(String(product.id));
+            if (data) {
+              if (data.inStock !== false && !data.isDeactivated) {
+                addItem(data, qty);
                 itemsAdded++;
                 continue;
               }

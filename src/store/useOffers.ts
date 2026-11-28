@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { doc } from 'firebase/firestore';
-import { setDocMirrored } from '../lib/mirrorToSupabase';
+import { writeSetting } from '../lib/catalogueWrite';
 import { db, isQuotaError, handleFirestoreError, OperationType } from '../lib/firebase';
 import { cacheManager, trackSupabaseRead } from '../lib/cacheManager';
 import { fetchWebSetting } from '../lib/webSettings';
@@ -367,8 +367,7 @@ export const useOffers = create<OffersState>((set, get) => ({
         updatedAt: Date.now(),
       };
 
-      const docRef = doc(db, 'settings', 'promotions');
-      await setDocMirrored(docRef, nextOffer, { merge: true });
+      await writeSetting('promotions', nextOffer as unknown as Record<string, unknown>);
 
       cacheManager.set('freeGiftOffer', nextOffer);
       set({ offer: nextOffer });

@@ -644,3 +644,13 @@ Two things came out of the resync:
 Checked: `tsc --noEmit` is clean. A Vite-only local run loaded the shop from one `web_products` request with no console errors.
 
 Do not run `npm run dev` for a check like this: `server.ts` always starts the order-email poller.
+
+---
+
+# Stage 2: admin writes go straight to Supabase (built 28 Nov 2026, not released)
+
+The dashboard's product and settings writes now go through `POST /api/admin/catalogue-write` (`catalogueWrite.ts`) to Supabase only, and nothing in the website reads Firestore `products` or `settings` any more. Design, security review, test results and release steps are in **STAGE2_ADMIN_WRITES.md**.
+
+After release:
+- **Firestore `products` and `settings` are frozen.**
+- **`scripts/syncCatalogueToSupabase.mjs --apply` refuses to run,** because it would overwrite live edits with stale data.

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { fetchMyOrders } from '../lib/orderHistory';
 import { READ_ORDERS_FROM_SUPABASE } from '../lib/orderSource';
 import { collection, query, where, getDocs, orderBy, doc, getDoc } from 'firebase/firestore';
+import { fetchProductById } from '../lib/catalogue';
 import { db, handleFirestoreError, OperationType, useAuth, isQuotaError } from '../lib/firebase';
 import { trackFirestoreRead } from '../lib/cacheManager';
 import { Order, useCart, Product } from '../store/useCart';
@@ -150,12 +151,12 @@ export function Orders() {
 
         if (product.id) {
           try {
-            const docRef = doc(db, 'products', product.id);
-            const docSnap = await getDoc(docRef);
-            if (docSnap.exists()) {
-              const data = docSnap.data();
-              if (data.inStock !== false) {
-                addItem({ id: product.id, ...data } as any, qty);
+            // The live product from Supabase, so the cart gets today's price.
+            // Firestore is frozen since Stage 2 and would add a stale one.
+            const data = await fetchProductById(String(product.id));
+            if (data) {
+              if (data.inStock !== false && !data.isDeactivated) {
+                addItem(data, qty);
                 itemsAdded++;
                 continue;
               }

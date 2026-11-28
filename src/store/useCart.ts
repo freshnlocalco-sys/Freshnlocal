@@ -11,6 +11,8 @@ export interface ProductVariant {
   originalPrice?: number;
   horecaPrice?: number;
   horecaUnit?: string;
+  horecaQuantityValue?: number;
+  horecaQuantityUnit?: string;
 }
 
 export interface Product {
@@ -23,6 +25,8 @@ export interface Product {
   horecaUnit?: string;
   imageUrl: string;
   category: string;
+  subCategory?: string;
+  thumbnailUrl?: string;
   description: string;
   metaDescription?: string;
   unit?: string;

@@ -2,7 +2,10 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth, auth, db, handleFirestoreError, OperationType, isQuotaError, storage, fallbackStorage, AppUser } from '../lib/firebase';
 import { collection, query, getDocs, doc, updateDoc, addDoc, deleteDoc, writeBatch, setDoc, getDoc, limit, orderBy, increment } from 'firebase/firestore';
-import { setDocMirrored, updateDocMirrored, deleteDocMirrored, mirrorProductIds } from '../lib/mirrorToSupabase';
+// Stage 2: every catalogue write goes through the server, straight to Supabase.
+import { upsertProducts, patchProducts, patchProduct, deleteProducts, writeSetting, newClientProductId } from '../lib/catalogueWrite';
+import { fetchCatalogue } from '../lib/catalogue';
+import { fetchWebSetting } from '../lib/webSettings';
 import { fetchAllReviews, awardOrderPoints } from '../lib/reviews';
 import { ref, uploadString, uploadBytes, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
 import { Package, Users, ShoppingBag, Plus, Minus, Trash2, Upload, Download, FileSpreadsheet, Sparkles, Sliders, Check, FileText, Edit2, ChevronDown, ChevronUp, Filter, Calendar, TrendingUp, X, Star, Globe, GripVertical, Search, Calculator, Mail, Gift, Printer, Hash, PowerOff, RotateCcw, Ban, EyeOff, CheckCircle2, AlertCircle, Eye, Tag } from 'lucide-react';
@@ -665,11 +668,11 @@ export function AdminDashboard() {
     const fixOrphanedProducts = async () => {
       if (!user || user.role !== 'admin' || products.length === 0) return;
       
-      let count = 0;
+      const categoryFixes: Array<{ id: string; fields: { category: string } }> = [];
       for (const p of products) {
         const cat = p.category?.toLowerCase().trim();
         let newCat = null;
-        
+
         if (cat === 'exotic vegetables' || cat === 'exotic vegetable' || cat === 'imported / super exotic vegetables') {
            newCat = 'exotic vegetable';
         } else if (cat === 'imported vegetables' || cat === 'imported vegetable') {
@@ -677,10 +680,16 @@ export function AdminDashboard() {
         }
 
         if (newCat && p.category !== newCat) {
-          try {
-            await updateDocMirrored(doc(db, 'products', p.id), { category: newCat });
-            count++;
-          } catch (e) {}
+          categoryFixes.push({ id: p.id, fields: { category: newCat } });
+        }
+      }
+
+      let count = 0;
+      if (categoryFixes.length > 0) {
+        try {
+          count = (await patchProducts(categoryFixes)).written?.length ?? 0;
+        } catch (e) {
+          console.error('[ADMIN] category name clean-up failed:', e);
         }
       }
 
@@ -779,8 +788,9 @@ export function AdminDashboard() {
 
     try {
       toast.loading('Scanning catalog for products needing descriptions...', { id: 'ai-desc-generation' });
-      const productsSnap = await getDocs(collection(db, 'products'));
-      const allDocs = productsSnap.docs;
+      // Every product from Supabase, deactivated ones included. Wrapped in the
+      // { id, data() } shape these maintenance tools were written against.
+      const allDocs = (await fetchCatalogue()).map(p => ({ id: p.id, data: () => p as Record<string, any> }));
 
       const targetCategories = [
         'in season fruuts',
@@ -864,11 +874,9 @@ export function AdminDashboard() {
               throw new Error("Invalid output received from Gemini API.");
             }
 
-            // Update in Firestore!
-            await updateDocMirrored(doc(db, 'products', docSnap.id), {
+            await patchProduct(docSnap.id, {
               description: result.description,
               metaDescription: result.metaDescription,
-              updatedAt: Date.now()
             });
 
             localGenerated++;
@@ -978,8 +986,9 @@ export function AdminDashboard() {
 
     try {
       toast.loading('Scanning products for base64 images...', { id: 'image-migration' });
-      const productsSnap = await getDocs(collection(db, 'products'));
-      const allDocs = productsSnap.docs;
+      // Every product from Supabase, deactivated ones included. Wrapped in the
+      // { id, data() } shape these maintenance tools were written against.
+      const allDocs = (await fetchCatalogue()).map(p => ({ id: p.id, data: () => p as Record<string, any> }));
       
       const docsToMigrate = allDocs.filter(d => {
         const data = d.data();
@@ -1033,10 +1042,7 @@ export function AdminDashboard() {
               mainUrl = await getDownloadURL(storageRef);
             }
 
-            await updateDocMirrored(doc(db, 'products', productId), {
-              imageUrl: mainUrl,
-              updatedAt: Date.now()
-            });
+            await patchProduct(productId, { imageUrl: mainUrl });
 
             localProcessed++;
             localMigrated++;
@@ -1395,9 +1401,8 @@ export function AdminDashboard() {
           const isCacheFresh = mCache.cacheManager.isValid('spotlights');
           
           if (!overrides || !isCacheFresh) {
-            const docSnap = await getDoc(doc(db, 'settings', 'spotlights'));
-            mCache.trackFirestoreRead('settings', 1);
-            overrides = docSnap.exists() ? docSnap.data() : {};
+            overrides = (await fetchWebSetting('spotlights')) ?? {};
+            mCache.trackSupabaseRead('web_settings', 1);
             mCache.cacheManager.set('spotlights', overrides);
           }
 
@@ -1438,12 +1443,8 @@ export function AdminDashboard() {
           // the shop never sees.
           setReviews(await fetchAllReviews());
         } else if (activeTab === 'hero') {
-          const docSnap = await getDoc(doc(db, 'settings', 'heroBanners'));
-          if (docSnap.exists() && docSnap.data().banners) {
-            setHeroBanners(docSnap.data().banners);
-          } else {
-            setHeroBanners([]);
-          }
+          const heroData = await fetchWebSetting('heroBanners');
+          setHeroBanners(Array.isArray(heroData?.banners) ? heroData!.banners as any[] : []);
         }
       } catch (error: any) {
         console.error("Dashboard failed to retrieve live data:", error);
@@ -1974,33 +1975,12 @@ export function AdminDashboard() {
         return;
       }
       
-      const chunks = [];
-      for (let i = 0; i < toSeed.length; i += 100) {
-        chunks.push(toSeed.slice(i, i + 100));
-      }
-
-      const seededProducts: Product[] = [];
-      
-      for (const chunk of chunks) {
-        const batch = writeBatch(db);
-        chunk.forEach(item => {
-          const newDocRef = doc(collection(db, 'products'));
-          const productPayload = {
-            ...item,
-            createdAt: Date.now(),
-            updatedAt: Date.now()
-          };
-          batch.set(newDocRef, productPayload);
-          seededProducts.push({
-            id: newDocRef.id,
-            ...productPayload
-          } as unknown as Product);
-        });
-        await batch.commit();
-      }
-
-      mirrorProductIds(seededProducts.map(p => p.id));
-      setProducts(prev => [...seededProducts, ...prev]);
+      // The server assigns the ids, so the list is reloaded from Supabase
+      // rather than assembled here.
+      await upsertProducts(toSeed.map(item => ({ ...item })));
+      const mSeed = await import('../store/useProducts');
+      await mSeed.useProducts.getState().fetchProducts(true);
+      setProducts(mSeed.useProducts.getState().products);
       toast.success(`Successfully imported ${toSeed.length} signature FNL juices!`);
     } catch (err: any) {
       if (isQuotaError(err)) {
@@ -2071,29 +2051,21 @@ export function AdminDashboard() {
         return (a.name || '').localeCompare(b.name || '');
       });
 
-      const batch = writeBatch(db);
       const updatedMap = new Map<string, string>();
       const now = Date.now();
 
       nonJuices.forEach((p, idx) => {
-        const code = String(idx + 1);
-        updatedMap.set(p.id, code);
-        batch.update(doc(db, 'products', p.id), {
-          itemCode: code,
-          updatedAt: now
-        });
+        updatedMap.set(p.id, String(idx + 1));
       });
 
       juices.forEach((p, idx) => {
-        const code = String(nonJuices.length + idx + 1);
-        updatedMap.set(p.id, code);
-        batch.update(doc(db, 'products', p.id), {
-          itemCode: code,
-          updatedAt: now
-        });
+        updatedMap.set(p.id, String(nonJuices.length + idx + 1));
       });
 
-      await batch.commit();
+      // One request for the lot (the server takes up to 600). Before Stage 2
+      // this only ever reached Firestore, so the shop and the ERP never saw
+      // renumbered codes; now they do.
+      await patchProducts([...updatedMap].map(([id, itemCode]) => ({ id, fields: { itemCode } })));
 
       const nextProducts = products.map(p => {
         if (updatedMap.has(p.id)) {
@@ -2129,12 +2101,9 @@ export function AdminDashboard() {
       const newConfig = { ...spotlightsConfig, [key]: updatedItem };
       setSpotlightsConfig(newConfig);
 
-      // Save directly to Firestore for auto-save
       const optimizedItem = { ...updatedItem };
 
-      await setDocMirrored(doc(db, 'settings', 'spotlights'), {
-        [key]: optimizedItem
-      }, { merge: true });
+      await writeSetting('spotlights', { [key]: optimizedItem });
 
       const mCache = await import('../lib/cacheManager');
       const existingCache = mCache.cacheManager.get<any>('spotlights', true) || {};
@@ -2167,7 +2136,7 @@ export function AdminDashboard() {
       const newBanner = { id: Date.now().toString(), imageUrl: url, link: '' };
       const newBanners = [...heroBanners, newBanner];
       
-      await setDocMirrored(doc(db, 'settings', 'heroBanners'), { banners: newBanners }, { merge: true });
+      await writeSetting('heroBanners', { banners: newBanners });
       setHeroBanners(newBanners);
       
       toast.success('Banner uploaded!', { id: toastId });
@@ -2183,7 +2152,7 @@ export function AdminDashboard() {
   const deleteHeroBanner = async (bannerId: string) => {
     try {
       const newBanners = heroBanners.filter(b => b.id !== bannerId);
-      await setDocMirrored(doc(db, 'settings', 'heroBanners'), { banners: newBanners }, { merge: true });
+      await writeSetting('heroBanners', { banners: newBanners });
       setHeroBanners(newBanners);
       toast.success('Banner deleted');
     } catch (error) {
@@ -2194,7 +2163,7 @@ export function AdminDashboard() {
   const updateHeroBannerLink = async (bannerId: string, link: string) => {
     try {
       const newBanners = heroBanners.map(b => b.id === bannerId ? { ...b, link } : b);
-      await setDocMirrored(doc(db, 'settings', 'heroBanners'), { banners: newBanners }, { merge: true });
+      await writeSetting('heroBanners', { banners: newBanners });
       setHeroBanners(newBanners);
       toast.success('Banner link updated');
     } catch (error) {
@@ -2223,7 +2192,7 @@ export function AdminDashboard() {
     setDraggedBannerIndex(null);
 
     try {
-      await setDocMirrored(doc(db, 'settings', 'heroBanners'), { banners: newBanners }, { merge: true });
+      await writeSetting('heroBanners', { banners: newBanners });
       toast.success('Banners rearranged');
     } catch (error) {
       toast.error('Failed to rearrange banners');
@@ -2657,16 +2626,21 @@ export function AdminDashboard() {
       const finalSubCategory = productSection === 'juices' ? (newProduct.subCategory || 'cold-pressed') : null;
 
       const finalImageUrl = newProduct.imageUrl || '';
-      const productId = editingProductId || doc(collection(db, 'products')).id;
+      // Built field by field rather than spread from the form, because the
+      // server accepts only known option fields and real numbers. The form
+      // keeps every number as text, '' included.
+      const toNum = (s: unknown) => (s === '' || s === null || s === undefined || !Number.isFinite(Number(s)) ? null : Number(s));
       const variantsToSave = (newProduct.variants || []).map(v => ({
-        ...v,
+        unit: v.unit || '',
         packSize: v.packSize || '',
         quantityValue: v.quantityValue ? Number(v.quantityValue) : null,
         quantityUnit: v.quantityUnit || 'Kg',
-        price: Number(v.price),
+        price: Number(v.price) || 0,
         originalPrice: v.originalPrice ? Number(v.originalPrice) : null,
         horecaPrice: v.horecaPrice ? Number(v.horecaPrice) : null,
         horecaUnit: v.horecaUnit || '',
+        horecaQuantityValue: toNum(v.horecaQuantityValue),
+        horecaQuantityUnit: v.horecaQuantityUnit || null,
       }));
 
       const useBasePricing = newProduct.useBasePricing ?? false;
@@ -2682,61 +2656,40 @@ export function AdminDashboard() {
       const finalInStock = newProduct.inStock !== false;
       const finalIsDeactivated = !!newProduct.isDeactivated;
 
+      const formFields = {
+        itemCode: newProduct.itemCode ? newProduct.itemCode.trim() : '',
+        name: newProduct.name,
+        price: Number(newProduct.price),
+        originalPrice: newProduct.originalPrice ? Number(newProduct.originalPrice) : null,
+        horecaPrice: newProduct.horecaPrice ? Number(newProduct.horecaPrice) : null,
+        horecaUnit: newProduct.horecaUnit || '',
+        category: finalCategory,
+        subCategory: finalSubCategory,
+        description: newProduct.description,
+        imageUrl: finalImageUrl,
+        unit: newProduct.unit || '',
+        quantityValue: newProduct.quantityValue ? Number(newProduct.quantityValue) : null,
+        quantityUnit: newProduct.quantityUnit || 'Kg',
+        packSize: newProduct.packSize || '',
+        variants: variantsToSave,
+        useBasePricing,
+        basePrice,
+        baseUnit,
+        baseOriginalPrice,
+        baseHorecaPrice,
+        inStock: finalInStock,
+        isDeactivated: finalIsDeactivated,
+      };
+
+      // Saved through the server (src/lib/catalogueWrite.ts), straight to
+      // Supabase. It sets updatedAt itself and assigns the id of a new product.
+      let productId = editingProductId || '';
       if (editingProductId) {
-        await updateDocMirrored(doc(db, 'products', editingProductId), {
-          itemCode: newProduct.itemCode ? newProduct.itemCode.trim() : '',
-          name: newProduct.name,
-          price: Number(newProduct.price),
-          originalPrice: newProduct.originalPrice ? Number(newProduct.originalPrice) : null,
-          horecaPrice: newProduct.horecaPrice ? Number(newProduct.horecaPrice) : null,
-          horecaUnit: newProduct.horecaUnit || '',
-          category: finalCategory,
-          subCategory: finalSubCategory,
-          description: newProduct.description,
-          imageUrl: finalImageUrl,
-          unit: newProduct.unit || '',
-          quantityValue: newProduct.quantityValue ? Number(newProduct.quantityValue) : null,
-          quantityUnit: newProduct.quantityUnit || 'Kg',
-          packSize: newProduct.packSize || '',
-          variants: variantsToSave,
-          useBasePricing,
-          basePrice,
-          baseUnit,
-          baseOriginalPrice,
-          baseHorecaPrice,
-          inStock: finalInStock,
-          isDeactivated: finalIsDeactivated,
-          updatedAt: Date.now()
-        });
+        await patchProduct(editingProductId, formFields);
       } else {
-        await setDocMirrored(doc(db, 'products', productId), {
-          itemCode: newProduct.itemCode ? newProduct.itemCode.trim() : '',
-          name: newProduct.name,
-          price: Number(newProduct.price),
-          originalPrice: newProduct.originalPrice ? Number(newProduct.originalPrice) : null,
-          horecaPrice: newProduct.horecaPrice ? Number(newProduct.horecaPrice) : null,
-          horecaUnit: newProduct.horecaUnit || '',
-          category: finalCategory,
-          subCategory: finalSubCategory,
-          description: newProduct.description,
-          imageUrl: finalImageUrl,
-          unit: newProduct.unit || '',
-          quantityValue: newProduct.quantityValue ? Number(newProduct.quantityValue) : null,
-          quantityUnit: newProduct.quantityUnit || 'Kg',
-          packSize: newProduct.packSize || '',
-          variants: variantsToSave,
-          useBasePricing,
-          basePrice,
-          baseUnit,
-          baseOriginalPrice,
-          baseHorecaPrice,
-          stock: 100,
-          inStock: finalInStock,
-          isDeactivated: finalIsDeactivated,
-          orderIndex: 999,
-          createdAt: Date.now(),
-          updatedAt: Date.now()
-        });
+        const created = await upsertProducts([{ ...formFields, stock: 100, orderIndex: 999 }]);
+        productId = created.created?.[0] || '';
+        if (!productId) throw new Error('The product was saved but no id came back. Reload to see it.');
       }
       firestoreDurationMs = performance.now() - firestoreStartTime;
 
@@ -3509,7 +3462,7 @@ export function AdminDashboard() {
   const handleConfirmDeleteProduct = async () => {
     if (!productToDelete) return;
     try {
-      await deleteDocMirrored(doc(db, 'products', productToDelete));
+      await deleteProducts([productToDelete]);
       setProducts(products.filter(p => p.id !== productToDelete));
       toast.success('Product catalog item cleared.');
     } catch (error) {
@@ -3525,10 +3478,9 @@ export function AdminDashboard() {
     const target = productToDeactivate;
     const toastId = toast.loading(`Deactivating "${target.name}"...`);
     try {
-      await updateDoc(doc(db, 'products', target.id), {
-        isDeactivated: true,
-        updatedAt: Date.now()
-      });
+      // Before Stage 2 this was a plain Firestore update with no copy to
+      // Supabase, so a deactivated product stayed on sale in the shop.
+      await patchProduct(target.id, { isDeactivated: true });
       const updated = products.map(p => p.id === target.id ? { ...p, isDeactivated: true } : p);
       setProducts(updated);
 
@@ -3556,10 +3508,7 @@ export function AdminDashboard() {
     if (!target) return;
     const toastId = toast.loading(`Reactivating "${target.name}"...`);
     try {
-      await updateDoc(doc(db, 'products', target.id), {
-        isDeactivated: false,
-        updatedAt: Date.now()
-      });
+      await patchProduct(target.id, { isDeactivated: false });
       const updated = products.map(p => p.id === target.id ? { ...p, isDeactivated: false } : p);
       setProducts(updated);
 
@@ -3620,16 +3569,12 @@ export function AdminDashboard() {
       
       if (productsToUpdate.length > 0) {
         let updatedCount = 0;
-        for (const p of productsToUpdate) {
-           try {
-             await updateDocMirrored(doc(db, 'products', p.id), { 
-               category: newCat,
-               updatedAt: Date.now()
-             });
-             updatedCount++;
-           } catch(e: any) {
-             console.error(`Failed to update product category for ${p.name}:`, e.message);
-           }
+        try {
+          const res = await patchProducts(productsToUpdate.map(p => ({ id: p.id, fields: { category: newCat } })));
+          updatedCount = res.written?.length ?? 0;
+        } catch (e: any) {
+          console.error('Failed to move products to the renamed category:', e.message);
+          toast.error(`Category renamed, but its products could not be moved: ${e.message}`);
         }
         if (updatedCount > 0) {
           const m = await import('../store/useProducts');
@@ -3697,7 +3642,7 @@ export function AdminDashboard() {
       const updates: { id: string, data: any }[] = [];
       newOrder.forEach((p, idx) => {
         const newOrderIndex = (idx + 1) * 10;
-        let pData: any = { orderIndex: newOrderIndex, updatedAt: Date.now() };
+        let pData: any = { orderIndex: newOrderIndex };
         if (p.id === itemToMove.id && categoryChanged) {
            pData.category = itemToMove.category;
            if (p.category === 'fnl juices' || p.category === 'fnl juice') {
@@ -3709,17 +3654,9 @@ export function AdminDashboard() {
         }
       });
 
-      const chunks = [];
-      for (let i = 0; i < updates.length; i += 100) {
-        const batch = writeBatch(db);
-        const chunk = updates.slice(i, i + 100);
-        chunk.forEach(update => {
-          batch.update(doc(db, 'products', update.id), update.data);
-        });
-        await batch.commit();
+      if (updates.length > 0) {
+        await patchProducts(updates.map(u => ({ id: u.id, fields: u.data })));
       }
-
-      mirrorProductIds(updates.map(u => u.id));
 
       const updatedProducts = products.map(p => {
         const match = newOrder.find(no => no.id === p.id);
@@ -3769,7 +3706,7 @@ export function AdminDashboard() {
   const handleToggleStock = async (product: Product) => {
     try {
       const newStockStatus = !(product.inStock ?? true);
-      await updateDocMirrored(doc(db, 'products', product.id), { inStock: newStockStatus, updatedAt: Date.now() });
+      await patchProduct(product.id, { inStock: newStockStatus });
       setProducts(products.map(p => p.id === product.id ? { ...p, inStock: newStockStatus } : p));
       toast.success(`${product.name} marked as ${newStockStatus ? 'In Stock' : 'Out of Stock'}`);
     } catch (error) {
@@ -3838,16 +3775,15 @@ export function AdminDashboard() {
           price: updatedProduct.price,
           basePrice: parsedPrice,
           variants: updatedProduct.variants,
-          updatedAt: Date.now()
         };
         if (updatedProduct.originalPrice) updateData.originalPrice = updatedProduct.originalPrice;
         if (updatedProduct.horecaPrice) updateData.horecaPrice = updatedProduct.horecaPrice;
 
-        await updateDocMirrored(doc(db, 'products', product.id), updateData);
+        await patchProduct(product.id, updateData);
         setProducts(products.map(p => p.id === product.id ? updatedProduct : p));
         toast.success(`Base price updated to ₹${parsedPrice}/${product.baseUnit || 'Kg'}. Recalculated main price to ₹${updatedProduct.price}`);
       } else {
-        await updateDocMirrored(doc(db, 'products', product.id), { price: parsedPrice, updatedAt: Date.now() });
+        await patchProduct(product.id, { price: parsedPrice });
         setProducts(products.map(p => p.id === product.id ? { ...p, price: parsedPrice } : p));
         toast.success(`Price updated to ₹${parsedPrice}`);
       }
@@ -3978,15 +3914,10 @@ export function AdminDashboard() {
   const commitBulkUpdates = async () => {
     try {
       setLoading(true);
-      const chunks = [];
-      for (let i = 0; i < bulkChangedProducts.length; i += 100) {
-        chunks.push(bulkChangedProducts.slice(i, i + 100));
-      }
-
-      for (const chunk of chunks) {
-        const batch = writeBatch(db);
-        chunk.forEach(item => {
-          const docRef = doc(db, 'products', item.id);
+      const creates: any[] = [];
+      const patches: Array<{ id: string; fields: any }> = [];
+      {
+        bulkChangedProducts.forEach(item => {
           const nextData: any = {
             name: item.updated.name,
             category: item.updated.category,
@@ -4046,18 +3977,18 @@ export function AdminDashboard() {
           if (item.updated.variants !== undefined) nextData.variants = item.updated.variants;
 
           if (item.isNew) {
-            nextData.createdAt = Date.now();
-            batch.set(docRef, nextData);
+            creates.push({ ...nextData, id: item.id });
           } else {
-            batch.update(docRef, nextData);
+            patches.push({ id: item.id, fields: nextData });
           }
         });
-        await batch.commit();
       }
 
-      // writeBatch has no per-document hook, so the touched ids go over
-      // explicitly. The helper coalesces them into one request.
-      mirrorProductIds(bulkChangedProducts.map(item => item.id));
+      // Validated as a whole by the server: one bad cell (a price that is not
+      // a number, say) rejects that request with the reason, rather than
+      // half-applying the sheet.
+      if (creates.length) await upsertProducts(creates);
+      if (patches.length) await patchProducts(patches);
 
       const m = await import('../store/useProducts');
       await m.useProducts.getState().fetchProducts(true);
@@ -4259,7 +4190,7 @@ export function AdminDashboard() {
         });
 
         const updated: any = match ? { ...match } : {
-          id: doc(collection(db, 'products')).id,
+          id: newClientProductId(),
           name: parsed.name,
           category: parsed.category,
           description: '',

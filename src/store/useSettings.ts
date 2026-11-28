@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { doc } from 'firebase/firestore';
-import { setDocMirrored } from '../lib/mirrorToSupabase';
+import { writeSetting } from '../lib/catalogueWrite';
 import { db, isQuotaError, handleFirestoreError, OperationType } from '../lib/firebase';
 import { cacheManager, trackSupabaseRead } from '../lib/cacheManager';
 import { fetchWebSetting, fetchWebSettings } from '../lib/webSettings';
@@ -236,8 +236,7 @@ export const useSettings = create<SettingsState>((set, get) => ({
       newImages[singularKey] = finalUrl;
       newImages[pluralKey] = finalUrl;
       
-      const docRef = doc(db, 'settings', 'categoryImages');
-      await setDocMirrored(docRef, newImages, { merge: true });
+      await writeSetting('categoryImages', newImages);
       
       cacheManager.set('categoryImages', newImages);
       set({ categoryImages: newImages });
@@ -259,8 +258,7 @@ export const useSettings = create<SettingsState>((set, get) => ({
         }
       };
       
-      const docRef = doc(db, 'settings', 'categoriesConfig');
-      await setDocMirrored(docRef, { categoryVisibility: updatedVisibility }, { merge: true });
+      await writeSetting('categoriesConfig', { categoryVisibility: updatedVisibility });
       
       cacheManager.set('categoryVisibility', updatedVisibility);
       set({ categoryVisibility: updatedVisibility });
@@ -278,8 +276,7 @@ export const useSettings = create<SettingsState>((set, get) => ({
         ...current,
         [normKey]: metaCategory.trim()
       };
-      const docRef = doc(db, 'settings', 'categoriesConfig');
-      await setDocMirrored(docRef, { metaCategoryMapping: updated }, { merge: true });
+      await writeSetting('categoriesConfig', { metaCategoryMapping: updated });
       cacheManager.set('metaCategoryMapping', updated);
       set({ metaCategoryMapping: updated });
       toast.success(`Meta category for "${normKey}" updated`);
@@ -290,8 +287,7 @@ export const useSettings = create<SettingsState>((set, get) => ({
   },
   saveAllMetaCategoryMappings: async (mappings: Record<string, string>) => {
     try {
-      const docRef = doc(db, 'settings', 'categoriesConfig');
-      await setDocMirrored(docRef, { metaCategoryMapping: mappings }, { merge: true });
+      await writeSetting('categoriesConfig', { metaCategoryMapping: mappings });
       cacheManager.set('metaCategoryMapping', mappings);
       set({ metaCategoryMapping: mappings });
       toast.success('Meta catalog categories updated successfully');
@@ -314,15 +310,13 @@ export const useSettings = create<SettingsState>((set, get) => ({
       }
       
       const updated = [...current, normalizedNew];
-      const docRef = doc(db, 'settings', 'categoriesConfig');
-      await setDocMirrored(docRef, { productCategories: updated }, { merge: true });
+      await writeSetting('categoriesConfig', { productCategories: updated });
       
       cacheManager.set('productCategories', updated);
       
       if (imageUrl) {
         const finalUrl = imageUrl;
         const normalizedImgKey = normalizedNew.toLowerCase().replace(/ font-bold/gi, '').trim();
-        const imgRef = doc(db, 'settings', 'categoryImages');
         const imgUpdate: Record<string, string> = { [normalizedImgKey]: finalUrl };
         
         // Populate singular/plural in image config
@@ -331,7 +325,7 @@ export const useSettings = create<SettingsState>((set, get) => ({
         imgUpdate[singularKey] = finalUrl;
         imgUpdate[pluralKey] = finalUrl;
 
-        await setDocMirrored(imgRef, imgUpdate, { merge: true });
+        await writeSetting('categoryImages', imgUpdate);
         
         const newImages = { ...get().categoryImages, ...imgUpdate };
         cacheManager.set('categoryImages', newImages);
@@ -372,11 +366,10 @@ export const useSettings = create<SettingsState>((set, get) => ({
         c && c.toLowerCase().trim() === normalizedOld.toLowerCase() ? normalizedNew : c
       ).filter((c, idx, arr) => c && arr.indexOf(c) === idx);
       
-      const docRef = doc(db, 'settings', 'categoriesConfig');
-      await setDocMirrored(docRef, { 
+      await writeSetting('categoriesConfig', { 
         productCategories: updated,
         horecaCategoryOrder: updatedHoreca
-      }, { merge: true });
+      });
       cacheManager.set('productCategories', updated);
       cacheManager.set('horecaCategoryOrder', updatedHoreca);
       
@@ -403,8 +396,7 @@ export const useSettings = create<SettingsState>((set, get) => ({
         newImages[newSingular] = oldImg;
         newImages[newPlural] = oldImg;
         
-        const imgRef = doc(db, 'settings', 'categoryImages');
-        await setDocMirrored(imgRef, newImages);
+        await writeSetting('categoryImages', newImages, 'replace');
         cacheManager.set('categoryImages', newImages);
         set({ categoryImages: newImages });
       }
@@ -443,15 +435,13 @@ export const useSettings = create<SettingsState>((set, get) => ({
       };
 
       const updated = [...current, newCat];
-      const docRef = doc(db, 'settings', 'categoriesConfig');
-      await setDocMirrored(docRef, { juiceData: updated }, { merge: true });
+      await writeSetting('categoriesConfig', { juiceData: updated });
 
       cacheManager.set('juiceCategories', updated);
 
       if (imageUrl) {
         const finalUrl = imageUrl;
         const normalizedImgKey = normalizedName.toLowerCase().replace(/ font-bold/gi, '');
-        const imgRef = doc(db, 'settings', 'categoryImages');
         const imgUpdate: Record<string, string> = { [normalizedImgKey]: finalUrl };
         
         // Populate singular/plural in image config
@@ -460,7 +450,7 @@ export const useSettings = create<SettingsState>((set, get) => ({
         imgUpdate[singularKey] = finalUrl;
         imgUpdate[pluralKey] = finalUrl;
 
-        await setDocMirrored(imgRef, imgUpdate, { merge: true });
+        await writeSetting('categoryImages', imgUpdate);
         
         const newImages = { ...get().categoryImages, ...imgUpdate };
         cacheManager.set('categoryImages', newImages);
@@ -491,12 +481,11 @@ export const useSettings = create<SettingsState>((set, get) => ({
       delete updatedVisibility[normalizedName];
       delete updatedVisibility[normalizedName.toLowerCase()];
 
-      const docRef = doc(db, 'settings', 'categoriesConfig');
-      await setDocMirrored(docRef, { 
+      await writeSetting('categoriesConfig', { 
         productCategories: updated,
         horecaCategoryOrder: updatedHoreca,
         categoryVisibility: updatedVisibility
-      }, { merge: true });
+      });
       
       // Clean up image references from state and database
       const normalizedImgKey = normalizedName.toLowerCase().replace(/ font-bold/gi, '').trim();
@@ -509,8 +498,7 @@ export const useSettings = create<SettingsState>((set, get) => ({
       delete newImages[singularKey];
       delete newImages[pluralKey];
 
-      const imgRef = doc(db, 'settings', 'categoryImages');
-      await setDocMirrored(imgRef, newImages);
+      await writeSetting('categoryImages', newImages, 'replace');
 
       cacheManager.set('productCategories', updated);
       cacheManager.set('horecaCategoryOrder', updatedHoreca);
@@ -534,8 +522,7 @@ export const useSettings = create<SettingsState>((set, get) => ({
       const current = get().juiceCategories;
       const updated = current.filter(c => c.id !== id);
       
-      const docRef = doc(db, 'settings', 'categoriesConfig');
-      await setDocMirrored(docRef, { juiceData: updated }, { merge: true });
+      await writeSetting('categoriesConfig', { juiceData: updated });
       
       // Clean up image associations if any
       const normalizedImgKey = name.toLowerCase().replace(/ font-bold/gi, '').trim();
@@ -548,8 +535,7 @@ export const useSettings = create<SettingsState>((set, get) => ({
       delete newImages[singularKey];
       delete newImages[pluralKey];
 
-      const imgRef = doc(db, 'settings', 'categoryImages');
-      await setDocMirrored(imgRef, newImages);
+      await writeSetting('categoryImages', newImages, 'replace');
 
       cacheManager.set('juiceCategories', updated);
       cacheManager.set('categoryImages', newImages);
@@ -566,8 +552,7 @@ export const useSettings = create<SettingsState>((set, get) => ({
   },
   reorderProductCategories: async (newOrder: string[]) => {
     try {
-      const docRef = doc(db, 'settings', 'categoriesConfig');
-      await setDocMirrored(docRef, { productCategories: newOrder }, { merge: true });
+      await writeSetting('categoriesConfig', { productCategories: newOrder });
       cacheManager.set('productCategories', newOrder);
       set({ productCategories: newOrder });
     } catch (error: any) {
@@ -577,8 +562,7 @@ export const useSettings = create<SettingsState>((set, get) => ({
   },
   reorderHorecaCategories: async (newOrder: string[]) => {
     try {
-      const docRef = doc(db, 'settings', 'categoriesConfig');
-      await setDocMirrored(docRef, { horecaCategoryOrder: newOrder }, { merge: true });
+      await writeSetting('categoriesConfig', { horecaCategoryOrder: newOrder });
       cacheManager.set('horecaCategoryOrder', newOrder);
       set({ horecaCategoryOrder: newOrder });
       toast.success('HoReCa category order updated');
@@ -589,8 +573,7 @@ export const useSettings = create<SettingsState>((set, get) => ({
   },
   reorderJuiceCategories: async (newOrder: JuiceCategory[]) => {
     try {
-      const docRef = doc(db, 'settings', 'juiceCategories');
-      await setDocMirrored(docRef, { categories: newOrder }, { merge: true });
+      await writeSetting('categoriesConfig', { juiceData: newOrder });
       cacheManager.set('juiceCategories', newOrder);
       set({ juiceCategories: newOrder });
     } catch (error: any) {
@@ -626,8 +609,7 @@ export const useSettings = create<SettingsState>((set, get) => ({
   },
   updateFavicon: async (url: string | null) => {
     try {
-      const docRef = doc(db, 'settings', 'branding');
-      await setDocMirrored(docRef, { faviconUrl: url }, { merge: true });
+      await writeSetting('branding', { faviconUrl: url });
       if (url) {
         try { localStorage.setItem('fnl_favicon_url', url); } catch(e) {}
       } else {

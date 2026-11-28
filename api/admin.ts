@@ -23,6 +23,7 @@
 
 import { handleAwardPoints, handleAwardOrderPoints } from '../adminPoints.js';
 import { handleMirrorRequest } from '../catalogueMirror.js';
+import { handleCatalogueWrite } from '../catalogueWrite.js';
 
 type Reply = { status: number; body: unknown };
 const ACTIONS: Record<string, (body: unknown) => Promise<Reply>> = {
@@ -33,6 +34,8 @@ const ACTIONS: Record<string, (body: unknown) => Promise<Reply>> = {
   'mirror-catalogue': (b) => handleMirrorRequest(
     typeof b === 'string' ? (() => { try { return JSON.parse(b); } catch { return {}; } })() : b
   ),
+  // Stage 2: admin product and settings writes, straight to Supabase.
+  'catalogue-write': (b) => handleCatalogueWrite(b),
 };
 
 /** The action from the rewrite's ?action=, or the URL's last part as a fallback. */

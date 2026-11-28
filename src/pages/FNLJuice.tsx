@@ -1,6 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { collection, query, writeBatch, doc } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType, isQuotaError } from '../lib/firebase';
 import { Product, useCart } from '../store/useCart';
 import { useProducts } from '../store/useProducts';
 import { Search, ShoppingBag, Plus, Sparkles, Filter, Leaf, Heart, Wind, Flame, Star, Check, X, History, TrendingUp, Zap } from 'lucide-react';
@@ -476,31 +474,16 @@ export function FNLJuice() {
           return cat === 'fnl juices' || cat === 'fnl juice';
         });
 
-        if (!hasAnyJuicesInDb && !seeding) {
-          setSeeding(true);
-          
-          const chunks = [];
-          for (let i = 0; i < AUTHENTIC_FNL_JUICES.length; i += 100) {
-            chunks.push(AUTHENTIC_FNL_JUICES.slice(i, i + 100));
-          }
-
-          for (const chunk of chunks) {
-            const batch = writeBatch(db);
-            chunk.forEach(item => {
-              const newDocRef = doc(collection(db, 'products'));
-              batch.set(newDocRef, {
-                ...item,
-                createdAt: Date.now(),
-                updatedAt: Date.now()
-              });
-            });
-            await batch.commit();
-          }
-
-          toast.success("Synchronized FreshNLocal.CO signature menu board to cloud databases!");
-          
-          await fetchProducts(true);
-          setSeeding(false);
+        if (!hasAnyJuicesInDb) {
+          // No juices in the catalogue: show the built-in menu without writing
+          // anything. This page used to seed the database on its own, which
+          // after a failed product load could write duplicates. Seeding is the
+          // admin dashboard's explicit, name-checked button now.
+          setJuices(AUTHENTIC_FNL_JUICES.map((item, index) => ({
+            id: `mem-${index}`,
+            ...item,
+            price: Number(item.price),
+          })) as unknown as Product[]);
         } else {
           setJuices(currentJuices);
         }

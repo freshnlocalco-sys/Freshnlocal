@@ -7,6 +7,7 @@ import crypto from "crypto";
 import { setupOrderEmailTriggers, sendCancellationEmailDirect, sendStatusUpdateEmailDirect } from "./emailTriggers";
 import { readProducts, readSetting } from './catalogueRead.mjs';
 import { registerCatalogueMirror, mirrorConfigured } from './catalogueMirror';
+import { registerCatalogueWrite } from './catalogueWrite';
 import { registerOrderMirror, orderMirrorConfigured } from './orderMirror';
 import { registerOrderCreate } from './orderCreate';
 import { registerOrderHistory } from './orderHistory';
@@ -605,6 +606,12 @@ Format your output exactly as a JSON object with these keys:
   // writes still land in Firestore. Takes ids only and re-reads Firestore
   // itself -- see catalogueMirror.ts.
   registerCatalogueMirror(app);
+
+  // Stage 2: admin catalogue writes go straight to Supabase through this route
+  // (catalogueWrite.ts). The mirror above stays registered for a transition
+  // period only, so a dashboard tab still open on the old build keeps its edits
+  // reaching the shop. Remove it once Stage 2 has been live for a while.
+  registerCatalogueWrite(app);
 
   // The same route the deployed function serves (api/orders.ts), so a
   // checkout run locally exercises the real path instead of posting into Vite's
