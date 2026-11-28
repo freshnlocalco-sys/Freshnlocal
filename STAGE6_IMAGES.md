@@ -1,6 +1,6 @@
 # Stage 6: images move from Firebase Storage to Supabase Storage
 
-Status: **built on `dev`, 28 Nov 2026. Not released, and nothing copied yet.** Part of removing Firebase (SUPABASE_MIGRATION.md). Size: L (production storage, shop images, the ERP's table).
+Status: **built on `dev`, 28 Nov 2026. Not released. Images copied (all 406 verified); links not rewritten yet.** Part of removing Firebase (SUPABASE_MIGRATION.md). Size: L (production storage, shop images, the ERP's table).
 
 ## What discovery found (28 Nov)
 
@@ -54,9 +54,20 @@ Status: **built on `dev`, 28 Nov 2026. Not released, and nothing copied yet.** P
 - `--copy` and `--rewrite`, which need your go-ahead.
 - A real upload from the dashboard, which needs the bucket and a staff sign-in.
 
+## Copy run (28 Nov 2026, owner approved)
+
+- Bucket `web-images` created: public read, 10 MB, JPEG/PNG/WebP/GIF/ICO only.
+- **All 406 images copied and verified by size (233.5 MB).** It took three passes. Firebase drops connections part way through downloads, and the first two passes left 17 and 22 failures. The script was then changed to check each copy with a HEAD request and download only what is missing; the third pass copied the last file and verified all 406.
+- No links changed: the shop and the ERP still point at Firebase.
+- A signed upload was tested the way the dashboard sends it:
+  - A PNG was accepted (200) and is publicly readable, byte for byte.
+  - Reusing the same signed address is refused (400).
+  - An SVG with a script was refused by the bucket itself (415 invalid_mime_type).
+  - The test file was deleted.
+
 ## Release steps
 
-1. `npx tsx scripts/moveImagesToSupabase.ts --copy`. This creates `web-images` and copies 233.5 MB. The shop doesn't change: links still point at Firebase.
+1. ~~`--copy`~~: done 28 Nov, see above.
 2. Release the code (with Stages 1–5 or after them). New uploads go to `web-images`.
 3. Staff upload a product image and a banner on the live dashboard, and check they show on the shop.
 4. Run `--copy --rewrite` again. It picks up anything uploaded to Firebase by an old dashboard tab in the meantime, then points every link at Supabase. **Keep the map file.**

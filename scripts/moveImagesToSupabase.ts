@@ -165,50 +165,55 @@ async function worker() {
   while (queue.length) {
     const url = queue.shift()!;
     try {
-      // The whole download is retried, body included: the connection to
-      // Firebase drops part-way through now and then.
-      let got: { status: number; type: string; body: Buffer } | null = null;
-      for (let attempt = 1; attempt <= 4 && !got; attempt++) {
-        try {
-          const r = await fetch(url);
-          got = { status: r.status, type: (r.headers.get('content-type') || '').split(';')[0].toLowerCase(), body: r.ok ? Buffer.from(await r.arrayBuffer()) : Buffer.alloc(0) };
-        } catch (e) {
-          if (attempt === 4) throw e;
-          await new Promise(res => setTimeout(res, 1500 * attempt));
+      // Retried, because the connection to Firebase drops now and then.
+      const retry = async <T>(work: () => Promise<T>): Promise<T> => {
+        for (let attempt = 1; ; attempt++) {
+          try { return await work(); }
+          catch (e) { if (attempt >= 5) throw e; await new Promise(res => setTimeout(res, 2000 * attempt)); }
         }
-      }
-      if (!got) continue;
-      if (got.status === 404) { gone.push(url); continue; }
-      if (got.status !== 200) { failed.push(`${got.status} ${url.slice(0, 120)}`); continue; }
-      const { type, body } = got;
+      };
+
+      // First a HEAD: type and size, without the file. That is enough to find
+      // the copy and check it, so a re-run downloads only what is missing.
+      const head0 = await retry(() => fetch(url, { method: 'HEAD' }));
+      if (head0.status === 404) { gone.push(url); continue; }
+      if (!head0.ok) { failed.push(`${head0.status} ${url.slice(0, 120)}`); continue; }
+      const type = (head0.headers.get('content-type') || '').split(';')[0].toLowerCase();
+      const size = Number(head0.headers.get('content-length') || 0);
       if (!IMAGE_TYPES[type]) { failed.push(`type ${type} ${url.slice(0, 120)}`); continue; }
       const dest = destPathFor(url, type);
       const pub = publicImageUrl(SB, dest);
-      bytes += body.length;
+      bytes += size;
 
-      if (!COPY) {
-        // Dry run, or rewrite-only: count a copy as verified only if it is already there.
-        const head = await fetch(pub, { method: 'HEAD' });
-        if (head.ok && Number(head.headers.get('content-length')) === body.length) { verified.set(url, pub); alreadyThere++; }
-        continue;
-      }
-      const up = await fetch(`${SB}/storage/v1/object/${WEB_IMAGES_BUCKET}/${dest}`, {
-        method: 'POST', headers: { ...H, 'Content-Type': type, 'Cache-Control': 'max-age=31536000', 'x-upsert': 'false' }, body,
+      const isCopied = async () => {
+        const h = await retry(() => fetch(pub, { method: 'HEAD' }));
+        return h.ok && size > 0 && Number(h.headers.get('content-length')) === size;
+      };
+      if (await isCopied()) { verified.set(url, pub); alreadyThere++; continue; }
+      if (!COPY) continue;
+
+      // The whole download is retried, body included.
+      const body = await retry(async () => {
+        const r = await fetch(url);
+        if (!r.ok) throw new Error(`download ${r.status}`);
+        return Buffer.from(await r.arrayBuffer());
       });
+      if (size && body.length !== size) { failed.push(`size changed while copying ${url.slice(0, 120)}`); continue; }
+      const up = await retry(() => fetch(`${SB}/storage/v1/object/${WEB_IMAGES_BUCKET}/${dest}`, {
+        method: 'POST', headers: { ...H, 'Content-Type': type, 'Cache-Control': 'max-age=31536000', 'x-upsert': 'false' }, body,
+      }));
       if (!up.ok) {
         const text = await up.text();
         if (!/already exists|Duplicate|409/i.test(text + up.status)) { failed.push(`upload ${up.status} ${text.slice(0, 100)}`); continue; }
-        alreadyThere++;
       } else copied++;
-      const head = await fetch(pub, { method: 'HEAD' });
-      if (head.ok && Number(head.headers.get('content-length')) === body.length) verified.set(url, pub);
-      else failed.push(`verify ${head.status} ${dest}`);
+      if (await isCopied()) verified.set(url, pub);
+      else failed.push(`verify ${dest}`);
     } catch (err) {
       failed.push(`${err instanceof Error ? err.message : String(err)} ${url.slice(0, 120)}`);
     }
   }
 }
-await Promise.all(Array.from({ length: 6 }, worker));
+await Promise.all(Array.from({ length: 4 }, worker));
 
 console.log(`\nFiles: ${places.size - gone.length} on Firebase, ${(bytes / 1048576).toFixed(1)} MB`);
 if (COPY) console.log(`Copied now: ${copied}. Already in ${WEB_IMAGES_BUCKET}: ${alreadyThere}.`);
