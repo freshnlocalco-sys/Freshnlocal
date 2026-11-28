@@ -4,7 +4,6 @@ import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
 import dotenv from "dotenv";
 import crypto from "crypto";
-import { setupOrderEmailTriggers, sendCancellationEmailDirect, sendStatusUpdateEmailDirect } from "./emailTriggers";
 import { readProducts, readSetting } from './catalogueRead.mjs';
 import { registerCatalogueMirror, mirrorConfigured } from './catalogueMirror';
 import { registerCatalogueWrite } from './catalogueWrite';
@@ -15,6 +14,7 @@ import { registerOtpHook } from './whatsappOtp';
 import { registerReviews } from './reviews';
 import { registerAdminPoints } from './adminPoints';
 import { registerOrderAdminSync } from './orderAdminSync';
+import { registerOrderAdmin } from './orderAdmin';
 import { handleStaffToken } from './staffPhoneAuth';
 import { handleRegister } from './customerRegistration';
 import { generateMetaFeedXml } from './src/lib/metaFeedGenerator';
@@ -568,38 +568,10 @@ Format your output exactly as a JSON object with these keys:
     }
   });
 
-  // API route for explicit cancellation email sending (when an order is deleted)
-  app.post("/api/emails/cancel-order", async (req, res) => {
-    try {
-      const { order, id } = req.body;
-      if (!order || !id) {
-        return res.status(400).json({ error: "Missing order or id" });
-      }
-      
-      // Attempt to send the email directly
-      await sendCancellationEmailDirect(order, id);
-      res.json({ success: true });
-    } catch (error: any) {
-      console.error(`[EMAIL-API] Failed to send cancellation email:`, error);
-      res.status(500).json({ error: error?.message || "Failed to send cancellation email" });
-    }
-  });
-
-  // API route for direct, real-time status email sending on update
-  app.post("/api/emails/send-status-email", async (req, res) => {
-    try {
-      const { order, id, status } = req.body;
-      if (!order || !id || !status) {
-        return res.status(400).json({ error: "Missing order, id, or status" });
-      }
-      
-      await sendStatusUpdateEmailDirect(order, id, status);
-      res.json({ success: true });
-    } catch (error: any) {
-      console.error(`[EMAIL-API] Failed to send status update email:`, error);
-      res.status(500).json({ error: error?.message || "Failed to send status update email" });
-    }
-  });
+  // The two /api/emails/* routes that were here took an order body from anyone
+  // and emailed whatever address it named. They are gone: the cancellation
+  // email is sent by the order delete itself (orderAdmin.ts), after a staff
+  // check, from the order as Supabase holds it.
 
   // Copies an admin's product and settings edits from Firestore into Supabase
   // as they happen, so the catalogue the storefront reads cannot go stale while
@@ -630,6 +602,12 @@ Format your output exactly as a JSON object with these keys:
   // An admin's order edit, copied from Firestore to the row the customer's
   // order page reads. See orderAdminSync.ts.
   registerOrderAdminSync(app);
+
+  // Stage 3: the admin dashboard reads and changes orders in Supabase through
+  // this route (orderAdmin.ts). admin-sync above stays for a transition period,
+  // so a dashboard tab still open on the old build keeps its edits reaching
+  // the customer. Remove it once Stage 3 has been live for a while.
+  registerOrderAdmin(app);
 
   // Phone sign-in steps. Same handlers api/account.ts serves on Vercel.
   app.post('/api/account/staff-token', async (req, res) => {
@@ -682,12 +660,8 @@ Format your output exactly as a JSON object with these keys:
 
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
-    // Start the background automated order email triggers
-    try {
-      setupOrderEmailTriggers();
-    } catch (triggerErr) {
-      console.error("Failed to initialize background order email triggers:", triggerErr);
-    }
+    // No background order-email poller any more (Stage 3, STAGE3_ORDERS.md).
+    // Running this server no longer emails anybody on its own.
   });
 }
 

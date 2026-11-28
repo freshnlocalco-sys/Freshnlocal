@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth, auth, db, handleFirestoreError, OperationType, isQuotaError, storage, fallbackStorage, AppUser } from '../lib/firebase';
-import { collection, query, getDocs, doc, updateDoc, addDoc, deleteDoc, writeBatch, setDoc, getDoc, limit, orderBy, increment } from 'firebase/firestore';
+import { collection, query, getDocs, doc, updateDoc, deleteDoc } from 'firebase/firestore';
 // Stage 2: every catalogue write goes through the server, straight to Supabase.
 import { upsertProducts, patchProducts, patchProduct, deleteProducts, writeSetting, newClientProductId } from '../lib/catalogueWrite';
 import { fetchCatalogue } from '../lib/catalogue';
@@ -11,7 +11,7 @@ import { ref, uploadString, uploadBytes, uploadBytesResumable, getDownloadURL } 
 import { Package, Users, ShoppingBag, Plus, Minus, Trash2, Upload, Download, FileSpreadsheet, Sparkles, Sliders, Check, FileText, Edit2, ChevronDown, ChevronUp, Filter, Calendar, TrendingUp, X, Star, Globe, GripVertical, Search, Calculator, Mail, Gift, Printer, Hash, PowerOff, RotateCcw, Ban, EyeOff, CheckCircle2, AlertCircle, Eye, Tag } from 'lucide-react';
 import { Product } from '../store/useCart';
 import { saveCustomerHorecaPrice } from '../lib/horecaPrices';
-import { syncOrderChange } from '../lib/syncOrderChange';
+import { listOrders, setOrderStatus, setOrderLines, sendRatesEmail, deleteOrder, type AdminOrder } from '../lib/orderAdmin';
 import { parseUnitScale, getBaseUnit } from '../lib/horecaUtils';
 import { useSettings } from '../store/useSettings';
 import { BrandingSettings } from '../components/BrandingSettings';
@@ -1363,8 +1363,8 @@ export function AdminDashboard() {
     // Always load orders and customers on mount so export modal and dropdowns have all parties
     const loadInitialAdminData = async () => {
       try {
-        const ordersSnap = await getDocs(query(collection(db, 'orders'), orderBy('createdAt', 'desc')));
-        setOrders(ordersSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+        // Supabase, through the staff-only order route (orderAdmin.ts).
+        setOrders(await listOrders());
         fetchCustomers();
       } catch (e) {
         console.error("Error loading initial admin data:", e);
@@ -1376,10 +1376,7 @@ export function AdminDashboard() {
       try {
         setLoading(true);
         if (activeTab === 'orders') {
-          const ordersSnap = await getDocs(query(collection(db, 'orders'), orderBy('createdAt', 'desc')));
-          const mCache = await import('../lib/cacheManager');
-          mCache.trackFirestoreRead('orders', ordersSnap.size);
-          setOrders(ordersSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+          setOrders(await listOrders());
           
           if (products.length === 0) {
             const m = await import('../store/useProducts');
@@ -2227,6 +2224,15 @@ export function AdminDashboard() {
     }
   };
 
+  // Put the order the server returned on screen, in the list and the open panel.
+  // Always the server's copy, never the one built here, so the total shown is
+  // the total saved.
+  const showSavedOrder = (saved: AdminOrder | null | undefined) => {
+    if (!saved) return;
+    setOrders(prev => prev.map(o => o.id === saved.id ? saved : o));
+    setSelectedOrder(prev => prev && prev.id === saved.id ? saved : prev);
+  };
+
   const handleRemoveItemFromOrder = async (orderId: string, itemIndex: number) => {
     try {
       const order = orders.find(o => o.id === orderId);
@@ -2237,29 +2243,13 @@ export function AdminDashboard() {
       }
       const newItems = [...order.items];
       newItems.splice(itemIndex, 1);
-      
-      const itemsSubtotal = newItems.reduce((sum, item) => {
-        const p = item.product || item;
-        return sum + (p.price || 0) * (item.quantity || 1);
-      }, 0);
-      const orderDiscount = order.discount || (order.pointsRedeemed ? 100 : 0);
-      const newTotal = Math.max(0, itemsSubtotal - orderDiscount);
 
-      await updateDoc(doc(db, 'orders', orderId), { 
-        items: newItems, 
-        totalAmount: newTotal,
-        updatedAt: Date.now() 
-      });
-      syncOrderChange(orderId, 'lines');
-      
-      const updatedOrder = { ...order, items: newItems, totalAmount: newTotal };
-      setOrders(orders.map(o => o.id === orderId ? updatedOrder : o));
-      if (selectedOrder && selectedOrder.id === orderId) {
-        setSelectedOrder(updatedOrder);
-      }
+      // The server works out the total from the lines and the order's discount.
+      const { order: saved } = await setOrderLines(orderId, newItems);
+      showSavedOrder(saved);
       toast.success('Item removed from order');
     } catch (e: any) {
-      handleFirestoreError(e, OperationType.UPDATE, `orders/${orderId}`);
+      console.error(`[ORDERS] removing a line from ${orderId} failed:`, e);
       toast.error(e?.message || 'Failed to remove item');
     }
   };
@@ -2272,29 +2262,12 @@ export function AdminDashboard() {
       
       const newItems = [...order.items];
       newItems[itemIndex] = { ...newItems[itemIndex], quantity: newQuantity };
-      
-      const itemsSubtotal = newItems.reduce((sum, item) => {
-        const p = item.product || item;
-        return sum + (p.price || 0) * (item.quantity || 1);
-      }, 0);
-      const orderDiscount = order.discount || (order.pointsRedeemed ? 100 : 0);
-      const newTotal = Math.max(0, itemsSubtotal - orderDiscount);
 
-      await updateDoc(doc(db, 'orders', orderId), { 
-        items: newItems, 
-        totalAmount: newTotal,
-        updatedAt: Date.now() 
-      });
-      syncOrderChange(orderId, 'lines');
-      
-      const updatedOrder = { ...order, items: newItems, totalAmount: newTotal };
-      setOrders(orders.map(o => o.id === orderId ? updatedOrder : o));
-      if (selectedOrder && selectedOrder.id === orderId) {
-        setSelectedOrder(updatedOrder);
-      }
+      const { order: saved } = await setOrderLines(orderId, newItems);
+      showSavedOrder(saved);
       toast.success('Item quantity updated');
     } catch (e: any) {
-      handleFirestoreError(e, OperationType.UPDATE, `orders/${orderId}`);
+      console.error(`[ORDERS] changing a quantity on ${orderId} failed:`, e);
       toast.error(e?.message || 'Failed to update item quantity');
     }
   };
@@ -2323,22 +2296,10 @@ export function AdminDashboard() {
         itemToUpdate.price = finalPrice;
       }
       newItems[itemIndex] = itemToUpdate;
-      
-      const itemsSubtotal = newItems.reduce((sum, item) => {
-        const p = item.product || item;
-        return sum + (p.price || 0) * (item.quantity || 1);
-      }, 0);
-      const orderDiscount = order.discount || (order.pointsRedeemed ? 100 : 0);
-      const newTotal = Math.max(0, itemsSubtotal - orderDiscount);
 
-      await updateDoc(doc(db, 'orders', orderId), { 
-        items: newItems, 
-        totalAmount: newTotal,
-        priceUpdatedEmailPending: true,
-        shippingEmailStatus: null,
-        updatedAt: Date.now() 
-      });
-      syncOrderChange(orderId, 'lines');
+      // A new price owes the customer the updated-rates email; the server
+      // queues it rather than sending one per edit.
+      const { order: saved } = await setOrderLines(orderId, newItems, { queueRatesEmail: true });
 
       // Save remembered price for HoReCa customer
       const customerUserId = order.userId || '';
@@ -2349,20 +2310,10 @@ export function AdminDashboard() {
         await saveCustomerHorecaPrice(customerUserId, pId, finalPrice, pName, customerEmail, pUnit);
       }
       
-      const updatedOrder = { 
-        ...order, 
-        items: newItems, 
-        totalAmount: newTotal, 
-        priceUpdatedEmailPending: true, 
-        shippingEmailStatus: null 
-      };
-      setOrders(orders.map(o => o.id === orderId ? updatedOrder : o));
-      if (selectedOrder && selectedOrder.id === orderId) {
-        setSelectedOrder(updatedOrder);
-      }
+      showSavedOrder(saved);
       toast.success('Item price updated & customer rate remembered!');
     } catch (e: any) {
-      handleFirestoreError(e, OperationType.UPDATE, `orders/${orderId}`);
+      console.error(`[ORDERS] changing a price on ${orderId} failed:`, e);
       toast.error(e?.message || 'Failed to update item price');
     }
   };
@@ -2393,24 +2344,10 @@ export function AdminDashboard() {
         });
       }
       
-      const itemsSubtotal = newItems.reduce((sum, item) => {
-        const p = item.product || item;
-        return sum + (p.price || 0) * (item.quantity || 1);
-      }, 0);
-      const orderDiscount = order.discount || (order.pointsRedeemed ? 100 : 0);
-      const newTotal = Math.max(0, itemsSubtotal - orderDiscount);
-      
       // JSON clone to strictly strip undefined nested fields
       const cleanItems = JSON.parse(JSON.stringify(newItems));
 
-      await updateDoc(doc(db, 'orders', orderId), { 
-        items: cleanItems, 
-        totalAmount: newTotal,
-        priceUpdatedEmailPending: true,
-        shippingEmailStatus: null,
-        updatedAt: Date.now() 
-      });
-      syncOrderChange(orderId, 'lines');
+      const { order: saved } = await setOrderLines(orderId, cleanItems, { queueRatesEmail: true });
 
       // Save remembered price if added
       const customerUserIdAdd = order.userId || '';
@@ -2419,21 +2356,11 @@ export function AdminDashboard() {
         await saveCustomerHorecaPrice(customerUserIdAdd, productToAdd.id || '', productToAdd.price, productToAdd.name, customerEmailAdd);
       }
       
-      const updatedOrder = { 
-        ...order, 
-        items: newItems, 
-        totalAmount: newTotal, 
-        priceUpdatedEmailPending: true, 
-        shippingEmailStatus: null 
-      };
-      setOrders(orders.map(o => o.id === orderId ? updatedOrder : o));
-      if (selectedOrder && selectedOrder.id === orderId) {
-        setSelectedOrder(updatedOrder);
-      }
+      showSavedOrder(saved);
       setOrderProductSearch('');
       toast.success('Product added & rate queued');
     } catch (e: any) {
-      handleFirestoreError(e, OperationType.UPDATE, `orders/${orderId}`);
+      console.error(`[ORDERS] adding a product to ${orderId} failed:`, e);
       toast.error(e?.message || 'Failed to add product');
     }
   };
@@ -2441,40 +2368,20 @@ export function AdminDashboard() {
   const handleUpdateOrderStatus = async (orderId: string, status: string) => {
     try {
       const order = orders.find(o => o.id === orderId);
-      
-      let initialEmailStatus: string | null = null;
-      if (order && order.shippingDetails?.email) {
-        try {
-          await fetch('/api/emails/send-status-email', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ order, id: orderId, status }),
-          });
-          initialEmailStatus = status;
-        } catch (emailErr) {
-          console.error("Failed to send direct status update email, will let background trigger poll retry:", emailErr);
-        }
-      }
 
+      // No email call from here any more: the server sends the status email,
+      // when order emails are switched on, as part of saving the status.
       const isDeliveredOrTakeaway = status === 'delivered' || status === 'takeaway';
       let pointsAwardedNow = false;
       let pointsGivenCount = 0;
 
-      const orderUpdates: any = { 
-        status, 
-        shippingEmailStatus: initialEmailStatus,
-        updatedAt: Date.now() 
-      };
+      const orderUpdates: any = { status };
 
       // Award loyalty points ONLY on order delivery/takeaway and strictly ONCE (idempotent protection)
       if (isDeliveredOrTakeaway && order && !order.pointsAwarded) {
         const pointsToGive = typeof order.pointsEarned === 'number'
           ? order.pointsEarned
           : (order.isHoreca || order.customerType === 'horeca' ? 0 : Math.floor((order.totalAmount || 0) / 100) * 2);
-
-        if (order.pointsEarned === undefined) {
-          orderUpdates.pointsEarned = pointsToGive;
-        }
 
         if (pointsToGive > 0 && order.userId) {
           try {
@@ -2514,8 +2421,9 @@ export function AdminDashboard() {
         }
       }
 
-      await updateDoc(doc(db, 'orders', orderId), orderUpdates);
-      syncOrderChange(orderId, 'status');
+      const { order: saved, emailSent } = await setOrderStatus(orderId, status, {
+        pointsAwarded: orderUpdates.pointsAwarded === true,
+      });
 
       if (status === 'confirmed' && order) {
         const customerUserId = order.userId || '';
@@ -2533,10 +2441,7 @@ export function AdminDashboard() {
         }
       }
 
-      setOrders(orders.map(o => o.id === orderId ? { ...o, ...orderUpdates } : o));
-      if (selectedOrder && selectedOrder.id === orderId) {
-        setSelectedOrder(prev => prev ? { ...prev, ...orderUpdates } : null);
-      }
+      showSavedOrder(saved);
       if (pointsAwardedNow && order?.userId) {
         setCustomers(prev => prev.map(c => c.uid === order.userId ? { ...c, points: (c.points || 0) + pointsGivenCount } : c));
         
@@ -2559,40 +2464,28 @@ export function AdminDashboard() {
         ptsMessage = ' (HoReCa B2B order - no loyalty points)';
       }
 
-      toast.success(`Order ${orderId.slice(0, 6)} changed to ${status}${initialEmailStatus ? ' & email notification sent' : ''}${ptsMessage}`);
-    } catch (e) {
-      handleFirestoreError(e, OperationType.UPDATE, `orders/${orderId}`);
-      toast.error('Failed to update status.');
+      toast.success(`Order ${orderId.slice(0, 6)} changed to ${status}${emailSent ? ' & email notification sent' : ''}${ptsMessage}`);
+    } catch (e: any) {
+      console.error(`[ORDERS] changing the status of ${orderId} failed:`, e);
+      toast.error(e?.message || 'Failed to update status.');
+      // The dropdown already shows the new value; put the saved one back.
+      setSelectedOrder(prev => prev && prev.id === orderId ? { ...prev, status: orders.find(o => o.id === orderId)?.status ?? prev.status } : prev);
     }
   };
 
   const handleDeleteOrder = async (orderId: string) => {
     try {
+      // Soft delete, then the cancellation email, both on the server.
+      const { emailSent } = await deleteOrder(orderId);
       if (selectedOrder && selectedOrder.id === orderId) {
         setSelectedOrder(null);
       }
-      
-      const orderToCancel = orders.find(o => o.id === orderId);
-      if (orderToCancel && orderToCancel.shippingDetails?.email) {
-        try {
-          await fetch('/api/emails/cancel-order', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ order: orderToCancel, id: orderId }),
-          });
-        } catch (emailErr) {
-          console.error("Failed to send cancellation email on delete:", emailErr);
-        }
-      }
-
-      await deleteDoc(doc(db, 'orders', orderId));
-      syncOrderChange(orderId, 'deleted');
-      setOrders(orders.filter(o => o.id !== orderId));
+      setOrders(prev => prev.filter(o => o.id !== orderId));
       setOrderToDelete(null);
-      toast.success('Order deleted and cancellation email sent successfully.');
-    } catch (e) {
-      handleFirestoreError(e, OperationType.DELETE, `orders/${orderId}`);
-      toast.error('Failed to delete order.');
+      toast.success(emailSent ? 'Order deleted and cancellation email sent.' : 'Order deleted. No cancellation email was sent.');
+    } catch (e: any) {
+      console.error(`[ORDERS] deleting ${orderId} failed:`, e);
+      toast.error(e?.message || 'Failed to delete order.');
     }
   };
 
@@ -7053,15 +6946,15 @@ export function AdminDashboard() {
                   type="button"
                   onClick={async () => {
                     try {
-                      await updateDoc(doc(db, 'orders', selectedOrder.id), {
-                        priceUpdatedEmailPending: true,
-                        shippingEmailStatus: null,
-                        updatedAt: Date.now()
-                      });
-                      syncOrderChange(selectedOrder.id, 'emailFlags');
-                      toast.success('Updated rates email queued for customer!');
+                      const r = await sendRatesEmail(selectedOrder.id);
+                      showSavedOrder(r.order);
+                      toast.success(r.emailSent
+                        ? 'Updated rates emailed to the customer.'
+                        : r.emailsEnabled
+                          ? 'Rates email queued; it was not sent (no email address, or the mail server refused it).'
+                          : 'Rates email queued. Order emails are switched off, so nothing was sent.');
                     } catch (e: any) {
-                      toast.error('Failed to queue rate email');
+                      toast.error(e?.message || 'Failed to queue rate email');
                     }
                   }}
                   className="bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[10px] sm:text-xs px-2.5 py-1.5 rounded-lg shadow-sm transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"

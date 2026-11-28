@@ -36,7 +36,8 @@
 
 import type { Express } from 'express';
 import { lookupCaller } from './firebaseAuth.js';
-import { mirrorOrderToSupabase, supabaseConfigured } from './erpMirror.js';
+import { mirrorOrderToSupabase, patchLiveOrder, supabaseConfigured } from './erpMirror.js';
+import { orderEmailsEnabled, sendOrderPlacedEmails } from './emailTriggers.js';
 
 /** A Firestore-style id: 20 chars of [A-Za-z0-9]. */
 const ID_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
@@ -115,6 +116,45 @@ async function redeemPoints(uid: string, amount: number, orderNumber: string): P
   }
 }
 
+const EMAIL_BUDGET_MS = 8000;
+
+/**
+ * The email address on the customer's own account, never the one in the
+ * order payload. The payload is the browser's, so trusting its address would
+ * let anyone make the shop send an "order confirmed" email to any inbox.
+ * Null when the account has none, and then the customer gets no confirmation.
+ */
+async function accountEmail(uid: string): Promise<string | null> {
+  try {
+    const res = await fetch(
+      `${SUPABASE_URL()}/rest/v1/web_users?select=email&id=eq.${encodeURIComponent(uid)}&is_deleted=eq.false&limit=1`,
+      { headers: { apikey: SERVICE_KEY(), Authorization: `Bearer ${SERVICE_KEY()}` } });
+    if (!res.ok) return null;
+    const email = ((await res.json()) as Array<{ email: string | null }>)[0]?.email;
+    return typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;
+  } catch {
+    return null;
+  }
+}
+
+async function notifyOrderPlaced(orderId: string, uid: string, order: Record<string, any>): Promise<void> {
+  const email = await accountEmail(uid);
+  const toSend = { ...order, shippingDetails: { ...(order.shippingDetails ?? {}), email: email ?? undefined } };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), EMAIL_BUDGET_MS); });
+  const sent = await Promise.race([sendOrderPlacedEmails(toSend, orderId), timeout]);
+  clearTimeout(timer);
+  if (!sent) {
+    console.warn(`[ORDER CREATE] ${order.orderNumber}: emails still sending after ${EMAIL_BUDGET_MS} ms; replying anyway`);
+    return;
+  }
+  if (sent.customer) {
+    await patchLiveOrder(orderId, { confirmation_email_sent: true }).catch(err =>
+      console.error(`[ORDER CREATE] ${order.orderNumber}: could not record the confirmation email:`,
+        err instanceof Error ? err.message : err));
+  }
+}
+
 /** Postgres says 23505 and PostgREST says 409; either means the number is taken. */
 const isDuplicateNumber = (err: unknown): boolean => {
   const m = err instanceof Error ? err.message : String(err);
@@ -161,11 +201,14 @@ export async function handleOrderCreateRequest(rawBody: unknown): Promise<OrderC
     ...order,
     userId: caller.uid,
     uid: caller.uid,
-    status: String(order.status ?? 'pending'),
+    // Every new order starts pending. The browser always sent that, but it was
+    // taken from the payload, so a hand-made request could file an order that
+    // was already "delivered" -- and the packing floor skips those.
+    status: 'pending',
     createdAt: Date.now(),
     updatedAt: Date.now(),
-    // Points are never awarded at creation; that is the poller's decision and
-    // its CHECK constraint pairs the flag with a timestamp.
+    // Points are never awarded at creation. They are credited on delivery
+    // (adminPoints.ts), and a CHECK constraint pairs the flag with a timestamp.
     pointsAwarded: false,
   };
 
@@ -187,6 +230,15 @@ export async function handleOrderCreateRequest(rawBody: unknown): Promise<OrderC
       // browser can trust, and so a failure is logged against this order rather
       // than surfacing minutes later with no context.
       await redeemPoints(caller.uid, Number(order.pointsRedeemed ?? 0), orderNumber);
+
+      // The confirmation and the shop's new-order notice, which the Firestore
+      // poller used to send (emailTriggers.ts). Off unless ORDER_EMAILS=on.
+      // Awaited, because a Vercel function can be frozen the moment it replies,
+      // but bounded, so a slow mail server delays a checkout by seconds at most.
+      // An email failure never fails the order.
+      if (orderEmailsEnabled()) {
+        await notifyOrderPlaced(orderId, caller.uid, { ...toWrite, orderNumber });
+      }
 
       return { status: 200, body: { ok: true, id: orderId, orderNumber, lines } };
     } catch (err) {

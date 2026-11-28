@@ -26,6 +26,7 @@
  * SUPABASE_SERVICE_ROLE_KEY.
  */
 
+import { handleOrderAdmin } from '../orderAdmin.js';
 import { handleOrderAdminSyncRequest } from '../orderAdminSync.js';
 import { handleOrderCreateRequest } from '../orderCreate.js';
 import { handleOrderHistoryRequest } from '../orderHistory.js';
@@ -33,6 +34,9 @@ import { handleOrderMirrorRequest } from '../orderMirror.js';
 
 type Reply = { status: number; body: unknown };
 const ACTIONS: Record<string, (body: unknown) => Promise<Reply>> = {
+  // Stage 3: the admin dashboard's orders, read and changed in Supabase.
+  admin: (b) => handleOrderAdmin(b),
+  // Transition only: a dashboard tab still on the old build. See server.ts.
   'admin-sync': (b) => handleOrderAdminSyncRequest(b),
   create: (b) => handleOrderCreateRequest(b),
   mine: (b) => handleOrderHistoryRequest(b),

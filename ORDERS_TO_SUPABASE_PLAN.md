@@ -1,5 +1,7 @@
 # Orders born in Supabase
 
+> **Superseded in part, 28 Nov 2026:** the admin dashboard, the email poller and the new-order alert moved in **STAGE3_ORDERS.md**, and checkout no longer writes Firestore. The status-mapping question for ERP packing states below is still open.
+
 Written 28 Oct 2026. The decision behind it: an order should be *created* in
 Supabase, not created in Firestore and copied. Everything built on 28 Oct
 treats Firestore as the origin and `web_orders` as a mirror of it. That was the

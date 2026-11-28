@@ -4,9 +4,8 @@ import { useAuth } from '../lib/firebase';
 import { signIn, db, handleFirestoreError, OperationType, deleteUserAddress } from '../lib/firebase';
 import { createOrder } from '../lib/createOrder';
 import { saveProfileFields, saveAddresses } from '../lib/customerProfile';
-import { WRITE_ORDER_SHADOW_TO_FIRESTORE } from '../lib/orderSource';
 import { Trash2, Plus, Minus, ArrowLeft, ShoppingBag, Truck, Wallet, ShieldCheck, Info, Building2, ChevronRight, Loader2, Gift, Sparkles, Check } from 'lucide-react';
-import { addDoc, collection, doc, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, updateDoc } from 'firebase/firestore';
 import { useNavigate, Link } from 'react-router-dom';
 import { getCategoryImage } from '../lib/constants';
 import { useSettings } from '../store/useSettings';
@@ -651,31 +650,12 @@ export function Cart() {
       if (!created.ok || !created.id) {
         throw new Error(created.reason || 'Could not place the order. Please try again.');
       }
-      const placedOrderId = created.id;
       // The server owns the number now, because Supabase has a unique index on
       // it and the browser cannot retry a collision it never learns about.
       if (created.orderNumber) orderData.orderNumber = created.orderNumber;
 
-      // The Firestore copy, written under the SAME id so the two are one order
-      // in two places rather than two orders.
-      //
-      // Still written because the website's own order history, the admin
-      // dashboard, the confirmation-email poller and the new-order notifier all
-      // still read Firestore. This comes out the moment those move -- it is one
-      // constant, and nothing else depends on it.
-      //
-      // Not fatal: the order is already recorded in Supabase by this point. A
-      // failure here costs the shadow, not the order.
-      if (WRITE_ORDER_SHADOW_TO_FIRESTORE) {
-        try {
-          await setDoc(doc(db, 'orders', placedOrderId), orderData);
-        } catch (shadowErr) {
-          console.error(
-            `[ORDER SHADOW] order ${placedOrderId} is in Supabase but its Firestore copy failed:`,
-            shadowErr instanceof Error ? shadowErr.message : shadowErr
-          );
-        }
-      }
+      // No Firestore copy any more (Stage 3, STAGE3_ORDERS.md): the customer's
+      // history, the admin dashboard and the new-order alert all read Supabase.
 
       // Save the address and phone this order was placed with.
       //

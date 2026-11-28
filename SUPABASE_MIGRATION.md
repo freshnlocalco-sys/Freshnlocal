@@ -654,3 +654,11 @@ The dashboard's product and settings writes now go through `POST /api/admin/cata
 After release:
 - **Firestore `products` and `settings` are frozen.**
 - **`scripts/syncCatalogueToSupabase.mjs --apply` refuses to run,** because it would overwrite live edits with stale data.
+
+---
+
+# Stage 3: orders live only in Supabase (built 28 Nov 2026, not released)
+
+Checkout no longer writes a Firestore copy. The admin dashboard lists and changes orders through `POST /api/orders/admin` (`orderAdmin.ts`), and the new-order alert polls the same route. The Firestore email poller is gone from `emailTriggers.ts`, so `npm run dev` no longer emails anybody on its own. Order emails are now sent where an order changes, only when `ORDER_EMAILS=on`. Design, threat model, test results and release steps are in **STAGE3_ORDERS.md**.
+
+Found while building it: a copy of `server.ts` has been running somewhere and emailing customers. The only setter of `confirmationEmailSent` is the poller, and it is set on almost every order up to 22 Nov, yet Vercel never runs it. Find it before release (STAGE3_ORDERS.md, release step 1).

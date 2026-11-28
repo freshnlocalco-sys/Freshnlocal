@@ -1,15 +1,22 @@
-import { initializeApp } from 'firebase/app';
-import { getFirestore, collection, doc, updateDoc, getDoc, query, orderBy, limit, getDocs } from 'firebase/firestore';
-import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword } from 'firebase/auth';
 import nodemailer from 'nodemailer';
-import firebaseConfig from './firebaseServerConfig.js';
-import { mirrorOrderToSupabase, supabaseConfigured } from './erpMirror.js';
 
-// Initialize secondary Firebase Web client inside the server process
-// This is 100% robust and doesn't require complex service accounts or private keys
-const firebaseApp = initializeApp(firebaseConfig, "email-triggers-app");
-const db = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
-const auth = getAuth(firebaseApp);
+/*
+ * Order emails, rendered and sent.
+ *
+ * Stage 3 of removing Firebase (STAGE3_ORDERS.md) took out the background
+ * poller that used to live here. It read the 50 newest Firestore orders every
+ * 15 seconds, signed in to Firebase with a password written into this file,
+ * sent the confirmation and status emails, and copied orders to the ERP.
+ *
+ * It only ever ran inside server.ts, which Vercel does not deploy, yet the
+ * confirmationEmailSent flag it sets is on almost every order up to 22 Nov
+ * 2026, so a copy of server.ts was running somewhere. Orders are no longer
+ * written to Firestore, so that copy, wherever it is, has nothing left to send.
+ *
+ * Sending now happens where the order changes (orderAdmin.ts and
+ * orderCreate.ts), and only when ORDER_EMAILS=on, because it emails real
+ * customers. What remains here is the rendering and the senders.
+ */
 
 let transporter: nodemailer.Transporter | null = null;
 
@@ -20,6 +27,19 @@ let transporter: nodemailer.Transporter | null = null;
  */
 async function getTransporter(): Promise<nodemailer.Transporter> {
   if (transporter) return transporter;
+
+  // EMAIL_DRY_RUN=1 logs the subject and never connects anywhere: for tests,
+  // and for running the server locally against live orders without emailing
+  // the customers on them.
+  if (process.env.EMAIL_DRY_RUN === '1') {
+    transporter = {
+      sendMail: async (options: any) => {
+        console.log(`[EMAIL DRY-RUN] would send: ${options?.subject}`);
+        return { messageId: 'dry-run' };
+      },
+    } as any;
+    return transporter!;
+  }
 
   const host = process.env.SMTP_HOST;
   const port = process.env.SMTP_PORT ? parseInt(process.env.SMTP_PORT, 10) : 587;
@@ -789,315 +809,6 @@ function renderAdminOrderNotificationHtml(order: any, id: string): string {
 }
 
 /**
- * Starts the live background Firestore trigger listener.
- * This runs continuously in our server container, watching for changes.
- */
-/** Said once rather than every poll cycle, which is every few seconds. */
-let warnedNoSupabase = false;
-
-/**
- * Copies any order that has not reached the ERP yet.
- *
- * A pass of its own over the snapshot the email poller already has, rather
- * than a line inside its loop, for two reasons. That loop skips every order
- * with no email address on it -- an order that still has to be packed and
- * driven. And an SMTP failure must not stop orders reaching the floor, nor a
- * Supabase failure stop customers being emailed.
- *
- * `erpMirroredAt` on the order is what stops it being done twice; the mirror
- * itself is idempotent anyway, so a duplicate pass costs a write, not a
- * duplicate order. `erpMirrorError` records a failure so a missed order can
- * be found rather than silently absent -- which is the exact problem this is
- * here to end.
- */
-async function mirrorOrdersToErp(docs: any[]) {
-  if (!supabaseConfigured()) {
-    if (!warnedNoSupabase) {
-      console.warn("[ERP MIRROR] SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are not set. Orders are NOT reaching the ERP.");
-      warnedNoSupabase = true;
-    }
-    return;
-  }
-
-  for (const docSnap of docs) {
-    const order = docSnap.data();
-    if (order.erpMirroredAt) continue;
-
-    const id = docSnap.id;
-    try {
-      // The customer's own record, for the row web_orders points at. Null for
-      // an account deleted since the order was placed, which the mirror copes
-      // with by falling back to the order's shipping details.
-      let user: any = null;
-      const userId = String(order.userId ?? order.uid ?? '').trim();
-      if (userId) {
-        const userSnap = await getDoc(doc(db, 'users', userId));
-        user = userSnap.exists() ? userSnap.data() : null;
-      }
-
-      const { lines } = await mirrorOrderToSupabase(id, order, user);
-      await updateDoc(doc(db, 'orders', id), { erpMirroredAt: Date.now(), erpMirrorError: null });
-      console.log(`[ERP MIRROR] Order ${order.orderNumber || id} reached the ERP with ${lines} line(s).`);
-    } catch (err: any) {
-      const message = err?.message ? String(err.message) : String(err);
-      console.error(`[ERP MIRROR] Order ${order.orderNumber || id} did NOT reach the ERP: ${message}`);
-      // The order is safe in Firestore either way. This marks it for another go.
-      await updateDoc(doc(db, 'orders', id), { erpMirrorError: message.slice(0, 900) }).catch(() => undefined);
-    }
-  }
-}
-
-export function setupOrderEmailTriggers() {
-  console.log("[EMAIL TRIGGERS] Initializing background trigger poller for 'orders' collection...");
-
-  let isPolling = false;
-  let isAuthenticating = false;
-  let isAuthenticated = false;
-
-  async function ensureAuthenticated() {
-    if (isAuthenticated) return;
-    if (isAuthenticating) {
-      while (isAuthenticating) {
-        await new Promise(resolve => setTimeout(resolve, 200));
-      }
-      return;
-    }
-
-    isAuthenticating = true;
-    const email = "system-email-trigger@freshnlocal.com";
-    const password = "SystemTriggerSecurePass2026!";
-
-    try {
-      console.log("[EMAIL TRIGGERS] Authenticating system trigger user...");
-      await signInWithEmailAndPassword(auth, email, password);
-      console.log("[EMAIL TRIGGERS] Authenticated system trigger user successfully.");
-      isAuthenticated = true;
-    } catch (err: any) {
-      const errStr = String(err).toLowerCase();
-      if (err.code === 'auth/user-not-found' || err.code === 'auth/invalid-credential' || errStr.includes('user-not-found') || errStr.includes('invalid-credential')) {
-        try {
-          console.log("[EMAIL TRIGGERS] System trigger user not found/invalid. Attempting to register...");
-          await createUserWithEmailAndPassword(auth, email, password);
-          console.log("[EMAIL TRIGGERS] Registered and authenticated system trigger user successfully.");
-          isAuthenticated = true;
-        } catch (regErr) {
-          console.error("[EMAIL TRIGGERS] Failed to register system trigger user:", regErr);
-        }
-      } else {
-        console.error("[EMAIL TRIGGERS] Authentication error:", err);
-      }
-    } finally {
-      isAuthenticating = false;
-    }
-  }
-
-  const pollOrders = async () => {
-    if (isPolling) return;
-    isPolling = true;
-
-    try {
-      await ensureAuthenticated();
-      if (!isAuthenticated) {
-        console.warn("[EMAIL TRIGGERS] Skipping poll cycle: background system trigger is unauthenticated.");
-        return;
-      }
-
-      const ordersCol = collection(db, 'orders');
-      // Limit to 50 most recent orders so we don't query excessive data, filtering them in memory
-      const q = query(ordersCol, orderBy('createdAt', 'desc'), limit(50));
-      const snapshot = await getDocs(q);
-
-      // The ERP first, and separately: the floor needs the order whether or
-      // not the customer left an email address, and whether or not SMTP is up.
-      try {
-        await mirrorOrdersToErp(snapshot.docs);
-      } catch (mirrorErr) {
-        console.error("[ERP MIRROR] pass failed; emails continue regardless:", mirrorErr);
-      }
-
-      const mailTransporter = await getTransporter();
-      const senderFrom = process.env.SMTP_FROM || `"FreshNLocal Co." <freshnlocalco@gmail.com>`;
-
-      for (const docSnap of snapshot.docs) {
-        const id = docSnap.id;
-        const order = docSnap.data();
-
-        // Skip orders that do not have an email address
-        const email = order.shippingDetails?.email;
-        if (!email) {
-          continue;
-        }
-
-        const orderNum = order.orderNumber || id;
-
-        // Trigger 1: Order Confirmation (on create or whenever confirmationEmailSent is not true)
-        if (!order.confirmationEmailSent) {
-          console.log(`[EMAIL TRIGGERS] Detected new or unconfirmed order: ${orderNum}. Preparing Order Confirmation email to ${email}`);
-          
-          const mailOptions = {
-            from: senderFrom,
-            to: email,
-            subject: `🌾 FreshNLocal Co. — Order Confirmed: #${orderNum}`,
-            html: renderOrderConfirmationHtml(order, id)
-          };
-
-          // Admin notification setup
-          const adminMailOptions = {
-            from: senderFrom,
-            to: "freshnlocalco@gmail.com",
-            subject: `🔔 New Order Received! #${orderNum} - ${order.shippingDetails?.name || 'Customer'}`,
-            html: renderAdminOrderNotificationHtml(order, id)
-          };
-
-          // Send Customer Email
-          try {
-            const info = await mailTransporter.sendMail(mailOptions);
-            console.log(`[EMAIL TRIGGERS] Order Confirmation email sent to ${email}. MessageID: ${info.messageId}`);
-            
-            // Get test message link if sent via Ethereal Mail
-            const previewUrl = nodemailer.getTestMessageUrl(info);
-            if (previewUrl) {
-              console.log(`\n=============================================================`);
-              console.log(`[ETHEREAL MAIL PREVIEW] View Customer HTML email online:`);
-              console.log(`${previewUrl}`);
-              console.log(`=============================================================\n`);
-            }
-          } catch (sendErr) {
-            console.error(`[EMAIL TRIGGERS] Error sending Order Confirmation to ${email}:`, sendErr);
-          }
-
-          // Send Admin Notification Email
-          try {
-            console.log(`[EMAIL TRIGGERS] Preparing Admin Order Notification email to freshnlocalco@gmail.com`);
-            const adminInfo = await mailTransporter.sendMail(adminMailOptions);
-            console.log(`[EMAIL TRIGGERS] Admin Order Notification email sent to freshnlocalco@gmail.com. MessageID: ${adminInfo.messageId}`);
-            
-            // Get test message link if sent via Ethereal Mail
-            const adminPreviewUrl = nodemailer.getTestMessageUrl(adminInfo);
-            if (adminPreviewUrl) {
-              console.log(`\n=============================================================`);
-              console.log(`[ETHEREAL MAIL PREVIEW] View Admin Notification HTML email online:`);
-              console.log(`${adminPreviewUrl}`);
-              console.log(`=============================================================\n`);
-            }
-          } catch (adminSendErr) {
-            console.error(`[EMAIL TRIGGERS] Error sending Admin Notification to freshnlocalco@gmail.com:`, adminSendErr);
-          }
-
-          // Transactionally mark confirmationEmailSent: true so we don't duplicate
-          try {
-            const orderDocRef = doc(db, 'orders', id);
-            const currentSnap = await getDoc(orderDocRef);
-            if (currentSnap.exists()) {
-              await updateDoc(orderDocRef, { 
-                confirmationEmailSent: true,
-                updatedAt: Date.now()
-              });
-            } else {
-              console.log(`[EMAIL TRIGGERS] Order ${id} no longer exists in Firestore (deleted concurrently, skipping confirmation update).`);
-            }
-          } catch (dbErr: any) {
-            if (dbErr?.code === 5 || dbErr?.code === 'not-found' || String(dbErr).includes('NOT_FOUND') || String(dbErr).includes('No document to update')) {
-              console.log(`[EMAIL TRIGGERS] Order ${id} was deleted before confirmation flag could be updated.`);
-            } else {
-              console.error(`[EMAIL TRIGGERS] Error updating confirmationEmailSent flag in Firestore for order ${id}:`, dbErr);
-            }
-          }
-        }
-
-        // Trigger 2: Shipping / Delivery / Cancellation / Pricing Status Updates
-        const needsEmailUpdate = (order.status !== 'pending' && order.shippingEmailStatus !== order.status) || order.priceUpdatedEmailPending;
-        if (needsEmailUpdate) {
-          const isHorecaOrder = order.isHoreca || order.customerType === 'horeca' || order.customerType === 'horeca_admin' || order.paymentMethod === 'B2B Invoice';
-          
-          let emailSubject = `🚚 FreshNLocal Co. — Order Update: ${order.status.toUpperCase()} (#${orderNum})`;
-          if (isHorecaOrder && order.status === 'confirmed') {
-            emailSubject = `🌾 FreshNLocal Co. — Order Pricing Confirmed (#${orderNum})`;
-          } else {
-            const isPickup = order.deliveryMethod === 'pickup' || (order.shippingDetails?.address || '').toLowerCase().includes('pickup');
-            if (isPickup) {
-              if (order.status === 'confirmed') {
-                emailSubject = `🌾 FreshNLocal Co. — Pickup Order Confirmed (#${orderNum})`;
-              } else if (order.status === 'ready') {
-                emailSubject = `🏪 FreshNLocal Co. — Order Ready for Pickup! (#${orderNum})`;
-              } else if (order.status === 'takeaway') {
-                emailSubject = `🏪 FreshNLocal Co. — Order Successfully Picked Up (#${orderNum})`;
-              } else if (order.status === 'cancelled') {
-                emailSubject = `❌ FreshNLocal Co. — Pickup Order Cancelled (#${orderNum})`;
-              }
-            } else {
-              if (order.status === 'confirmed') {
-                emailSubject = `🌾 FreshNLocal Co. — Order Confirmed & Preparing (#${orderNum})`;
-              } else if (order.status === 'shipped') {
-                emailSubject = `🚚 FreshNLocal Co. — Order Dispatched & Shipped! (#${orderNum})`;
-              } else if (order.status === 'delivered') {
-                emailSubject = `🎉 FreshNLocal Co. — Order Safely Delivered! (#${orderNum})`;
-              } else if (order.status === 'cancelled') {
-                emailSubject = `❌ FreshNLocal Co. — Order Cancelled (#${orderNum})`;
-              }
-            }
-          }
-
-          console.log(`[EMAIL TRIGGERS] Triggering Order Update email for ${orderNum} (Status: "${order.status}", PriceUpdated: ${!!order.priceUpdatedEmailPending}) to ${email}`);
-
-          const mailOptions = {
-            from: senderFrom,
-            to: email,
-            subject: emailSubject,
-            html: renderShippingUpdateHtml(order, id)
-          };
-
-          try {
-            const info = await mailTransporter.sendMail(mailOptions);
-            console.log(`[EMAIL TRIGGERS] Order Update email sent to ${email}. MessageID: ${info.messageId}`);
-            
-            // Get test message link if sent via Ethereal Mail
-            const previewUrl = nodemailer.getTestMessageUrl(info);
-            if (previewUrl) {
-              console.log(`\n=============================================================`);
-              console.log(`[ETHEREAL MAIL PREVIEW] View the rendered HTML email online:`);
-              console.log(`${previewUrl}`);
-              console.log(`=============================================================\n`);
-            }
-
-            // Transactionally update shippingEmailStatus to match current status and clear priceUpdatedEmailPending
-            try {
-              const orderDocRef = doc(db, 'orders', id);
-              const currentSnap = await getDoc(orderDocRef);
-              if (currentSnap.exists()) {
-                await updateDoc(orderDocRef, { 
-                  shippingEmailStatus: order.status,
-                  priceUpdatedEmailPending: false,
-                  updatedAt: Date.now()
-                });
-              } else {
-                console.log(`[EMAIL TRIGGERS] Order ${id} no longer exists in Firestore (deleted concurrently, skipping status update).`);
-              }
-            } catch (dbErr: any) {
-              if (dbErr?.code === 5 || dbErr?.code === 'not-found' || String(dbErr).includes('NOT_FOUND') || String(dbErr).includes('No document to update')) {
-                console.log(`[EMAIL TRIGGERS] Order ${id} was deleted before shippingEmailStatus could be updated.`);
-              } else {
-                console.error(`[EMAIL TRIGGERS] Error updating shippingEmailStatus in Firestore for order ${id}:`, dbErr);
-              }
-            }
-          } catch (sendErr) {
-            console.error(`[EMAIL TRIGGERS] Error sending Order Update to ${email}:`, sendErr);
-          }
-        }
-      }
-    } catch (err) {
-      console.error("[EMAIL TRIGGERS] Error in snapshot polling processing:", err);
-    } finally {
-      isPolling = false;
-    }
-  };
-
-  // Run initial poll, then check every 15 seconds
-  pollOrders().catch(err => console.error("[EMAIL TRIGGERS] Initial poll error:", err));
-  setInterval(pollOrders, 15000);
-}
-
-/**
  * Directly sends a status update email instantly without waiting for the background poll.
  */
 export async function sendStatusUpdateEmailDirect(order: any, id: string, status: string) {
@@ -1106,7 +817,7 @@ export async function sendStatusUpdateEmailDirect(order: any, id: string, status
   const email = order.shippingDetails?.email;
 
   if (!email) {
-    console.log(`[EMAIL TRIGGERS] No email address found for order ${id}, skipping direct email.`);
+    console.log(`[EMAIL TRIGGERS] Order ${id} has no email address; no status email.`);
     return;
   }
 
@@ -1143,7 +854,7 @@ export async function sendStatusUpdateEmailDirect(order: any, id: string, status
 
   const updatedOrder = { ...order, status };
 
-  console.log(`[EMAIL TRIGGERS] Preparing direct ${status.toUpperCase()} email to ${email} for order #${orderNum}`);
+  console.log(`[EMAIL TRIGGERS] Preparing ${status} email for order #${orderNum}`);
 
   const mailOptions = {
     from: senderFrom,
@@ -1154,7 +865,7 @@ export async function sendStatusUpdateEmailDirect(order: any, id: string, status
 
   try {
     const info = await mailTransporter.sendMail(mailOptions);
-    console.log(`[EMAIL TRIGGERS] Direct ${status} email sent to ${email}. MessageID: ${info.messageId}`);
+    console.log(`[EMAIL TRIGGERS] ${status} email sent for order #${orderNum}.`);
     
     const previewUrl = nodemailer.getTestMessageUrl(info);
     if (previewUrl) {
@@ -1164,7 +875,7 @@ export async function sendStatusUpdateEmailDirect(order: any, id: string, status
       console.log(`=============================================================\n`);
     }
   } catch (err) {
-    console.error(`[EMAIL TRIGGERS] Error sending direct ${status} email to ${email}:`, err);
+    console.error(`[EMAIL TRIGGERS] ${status} email for order #${orderNum} failed:`, err instanceof Error ? err.message : err);
     throw err;
   }
 }
@@ -1175,4 +886,68 @@ export async function sendStatusUpdateEmailDirect(order: any, id: string, status
  */
 export async function sendCancellationEmailDirect(order: any, id: string) {
   return sendStatusUpdateEmailDirect(order, id, 'cancelled');
+}
+
+/**
+ * Whether order emails go out at all. Off unless ORDER_EMAILS=on, because
+ * these reach real customers, and turning them on is a business decision to
+ * make at release time (STAGE3_ORDERS.md), not a side effect of a deploy.
+ */
+export const orderEmailsEnabled = (): boolean =>
+  String(process.env.ORDER_EMAILS ?? '').trim().toLowerCase() === 'on';
+
+/** Where the shop's own new-order notice goes, as the poller always sent it. */
+const SHOP_INBOX = () => process.env.ORDER_NOTIFY_TO || 'freshnlocalco@gmail.com';
+
+/**
+ * The two emails a new order used to get from the poller: the customer's
+ * confirmation and the shop's "New Order Received". Each is tried on its own,
+ * so one failing does not stop the other, and neither throws: the order is
+ * already placed, and an email is never a reason to report it as failed.
+ *
+ * Logs the order number, never the customer's address.
+ */
+export async function sendOrderPlacedEmails(
+  order: any, id: string
+): Promise<{ customer: boolean; shop: boolean }> {
+  const sent = { customer: false, shop: false };
+  const orderNum = order.orderNumber || id;
+  let mailTransporter: nodemailer.Transporter;
+  try {
+    mailTransporter = await getTransporter();
+  } catch (err) {
+    console.error(`[ORDER EMAIL] ${orderNum}: no mail transport:`, err instanceof Error ? err.message : err);
+    return sent;
+  }
+  const senderFrom = process.env.SMTP_FROM || `"FreshNLocal Co." <freshnlocalco@gmail.com>`;
+
+  const email = order.shippingDetails?.email;
+  if (email) {
+    try {
+      await mailTransporter.sendMail({
+        from: senderFrom,
+        to: email,
+        subject: `🌾 FreshNLocal Co. — Order Confirmed: #${orderNum}`,
+        html: renderOrderConfirmationHtml(order, id),
+      });
+      sent.customer = true;
+    } catch (err) {
+      console.error(`[ORDER EMAIL] ${orderNum}: customer confirmation failed:`, err instanceof Error ? err.message : err);
+    }
+  }
+
+  try {
+    await mailTransporter.sendMail({
+      from: senderFrom,
+      to: SHOP_INBOX(),
+      subject: `🔔 New Order Received! #${orderNum} - ${order.shippingDetails?.name || 'Customer'}`,
+      html: renderAdminOrderNotificationHtml(order, id),
+    });
+    sent.shop = true;
+  } catch (err) {
+    console.error(`[ORDER EMAIL] ${orderNum}: shop notification failed:`, err instanceof Error ? err.message : err);
+  }
+
+  console.log(JSON.stringify({ event: 'order_email.placed', order_number: orderNum, ...sent }));
+  return sent;
 }
