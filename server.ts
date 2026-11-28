@@ -5,9 +5,7 @@ import { GoogleGenAI } from "@google/genai";
 import dotenv from "dotenv";
 import crypto from "crypto";
 import { setupOrderEmailTriggers, sendCancellationEmailDirect, sendStatusUpdateEmailDirect } from "./emailTriggers";
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getFirestore, collection, getDocs, query, orderBy, limit, doc, addDoc, updateDoc, deleteDoc, getDoc } from 'firebase/firestore';
-import firebaseConfig from './firebase-applet-config.json';
+import { readProducts, readSetting } from './catalogueRead.mjs';
 import { registerCatalogueMirror, mirrorConfigured } from './catalogueMirror';
 import { registerOrderMirror, orderMirrorConfigured } from './orderMirror';
 import { registerOrderCreate } from './orderCreate';
@@ -121,21 +119,17 @@ async function startServer() {
         feedXml = cachedServerFeed.xml;
         feedStats = { ...cachedServerFeed.stats, cached: true, cacheAgeSeconds: Math.round((now - cachedServerFeed.timestamp) / 1000) };
       } else {
-        const appInstance = (getApps().find(a => a.name === '[DEFAULT]') ?? initializeApp(firebaseConfig)) /* the DEFAULT app, by name: emailTriggers creates a named one, and getApp() throws when only named apps exist */;
-        const db = getFirestore(appInstance, firebaseConfig.firestoreDatabaseId || "ai-studio-6ec7829e-2bd5-4dd4-9c99-1e64c572ed67");
-
-        const [productsSnapshot, categoriesConfigSnap] = await Promise.all([
-          getDocs(collection(db, 'products')),
-          getDoc(doc(db, 'settings', 'categoriesConfig')).catch(() => null)
+        // Supabase is the only catalogue source (catalogueRead.mjs). The
+        // settings read may fail on its own: a feed without custom category
+        // mappings is still valid, exactly as it was under Firestore.
+        const [products, catData] = await Promise.all([
+          readProducts(),
+          readSetting('categoriesConfig').catch((err: unknown) => {
+            console.warn('[META-CATALOG-FEED] categoriesConfig unavailable, using default mappings:', err instanceof Error ? err.message : err);
+            return {} as Record<string, any>;
+          }),
         ]);
-
-        const products = productsSnapshot.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data()
-        }));
-
-        const catData = categoriesConfigSnap && categoriesConfigSnap.exists() ? categoriesConfigSnap.data() : {};
-        const customMappings = catData.metaCategoryMapping || {};
+        const customMappings = (catData as Record<string, any>).metaCategoryMapping || {};
 
         const result = generateMetaFeedXml(products as any[], {
           baseUrl: 'https://www.freshnlocal.co',

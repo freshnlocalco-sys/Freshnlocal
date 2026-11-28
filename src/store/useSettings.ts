@@ -1,9 +1,8 @@
 import { create } from 'zustand';
-import { doc, getDoc } from 'firebase/firestore';
+import { doc } from 'firebase/firestore';
 import { setDocMirrored } from '../lib/mirrorToSupabase';
 import { db, isQuotaError, handleFirestoreError, OperationType } from '../lib/firebase';
-import { cacheManager, trackFirestoreRead, trackSupabaseRead } from '../lib/cacheManager';
-import { usingSupabaseCatalogue } from '../lib/supabase';
+import { cacheManager, trackSupabaseRead } from '../lib/cacheManager';
 import { fetchWebSetting, fetchWebSettings } from '../lib/webSettings';
 import { updateFaviconInDOM } from '../lib/utils';
 import toast from 'react-hot-toast';
@@ -155,29 +154,12 @@ export const useSettings = create<SettingsState>((set, get) => ({
 
     await cacheManager.fetchDeduplicated('category_images_config_fetch', async () => {
       try {
-        let imagesData: CategoryImageMapping;
-        let catData: Record<string, any> | null;
-
-        if (usingSupabaseCatalogue()) {
-          // Both rows in one request. The UI treats this as a single load, and
-          // two round trips for it show up as a flicker.
-          const rows = await fetchWebSettings(['categoryImages', 'categoriesConfig']);
-          trackSupabaseRead('web_settings', Object.keys(rows).length);
-          imagesData = (rows.categoryImages ?? {}) as CategoryImageMapping;
-          catData = (rows.categoriesConfig ?? null) as Record<string, any> | null;
-        } else {
-          // Fetch 1: Category Images
-          const docRef = doc(db, 'settings', 'categoryImages');
-          const docSnap = await getDoc(docRef);
-          trackFirestoreRead('settings', 1);
-          imagesData = docSnap.exists() ? (docSnap.data() as CategoryImageMapping) : {};
-
-          // Fetch 2: Categories configuration
-          const catRef = doc(db, 'settings', 'categoriesConfig');
-          const catSnap = await getDoc(catRef);
-          trackFirestoreRead('settings', 1);
-          catData = catSnap.exists() ? catSnap.data() : null;
-        }
+        // Both rows in one request. The UI treats this as a single load, and
+        // two round trips for it show up as a flicker.
+        const rows = await fetchWebSettings(['categoryImages', 'categoriesConfig']);
+        trackSupabaseRead('web_settings', Object.keys(rows).length);
+        const imagesData = (rows.categoryImages ?? {}) as CategoryImageMapping;
+        const catData = (rows.categoriesConfig ?? null) as Record<string, any> | null;
 
         let prodCats = DEFAULT_PRODUCT_CATEGORIES;
         let horecaOrder: string[] = [];
@@ -618,17 +600,8 @@ export const useSettings = create<SettingsState>((set, get) => ({
   },
   fetchFavicon: async () => {
     try {
-      let data: Record<string, any> | null;
-
-      if (usingSupabaseCatalogue()) {
-        data = await fetchWebSetting('branding');
-        trackSupabaseRead('web_settings', data ? 1 : 0);
-      } else {
-        const docRef = doc(db, 'settings', 'branding');
-        const docSnap = await getDoc(docRef);
-        trackFirestoreRead('settings', 1);
-        data = docSnap.exists() ? docSnap.data() : null;
-      }
+      const data: Record<string, any> | null = await fetchWebSetting('branding');
+      trackSupabaseRead('web_settings', data ? 1 : 0);
 
       if (data) {
         const faviconUrl = data.faviconUrl || null;

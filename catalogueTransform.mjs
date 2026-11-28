@@ -133,13 +133,30 @@ export function transformProduct(d, onNote = () => {}) {
 
   const variants = [];
   const usedSkus = new Set();
+  const usedUnits = new Set();
   list.forEach((v, i) => {
     const unit = unitFor(d, v);
+    // web_product_variants has a unique index on (web_product_id, lower(unit))
+    // among live rows (uq_web_product_variants_unit_live), so a second option
+    // in the same unit can never be stored. It used to get a suffixed SKU and
+    // then fail the whole upsert batch, which on 28 Nov 2026 stopped a full
+    // resync after products were written but before any variant was. A shopper
+    // cannot tell two "500 g" options apart anyway: keep the first, skip the
+    // rest, and say so loudly.
+    const unitKey = String(unit ?? '').toLowerCase();
+    if (usedUnits.has(unitKey)) {
+      onNote('duplicate-variant-unit',
+        `${id} (${name}) has more than one variant in unit ${JSON.stringify(unit)}; kept the first, skipped variant ${i}`);
+      return;
+    }
+    usedUnits.add(unitKey);
+
     let sku = `${id}__${slug(unit)}`;
     if (usedSkus.has(sku)) {
+      // Different units that slug to the same text ("1 Kg" / "1-kg").
       const alt = `${sku}-${i}`;
-      onNote('duplicate-variant-unit',
-        `${id} (${name}) has two variants in unit ${JSON.stringify(unit)}; second became ${alt}`);
+      onNote('duplicate-variant-sku',
+        `${id} (${name}) has two units that slug to ${JSON.stringify(sku)}; variant ${i} became ${alt}`);
       sku = alt;
     }
     usedSkus.add(sku);
