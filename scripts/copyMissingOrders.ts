@@ -67,11 +67,11 @@ const ERP_IMPORTS = new Set(['pending', 'confirmed']);
 const label = (o: { id: string; orderNumber?: unknown }) => `${o.orderNumber ?? '(no number)'} ${o.id}`;
 
 const firestore = (await readCollectionAsStaff('orders')) as Array<{ id: string } & Record<string, any>>;
-const sr = await fetch(`${SB_URL}/rest/v1/web_orders?select=id,status,is_deleted,deleted_by,points_awarded&limit=10000`, {
+const sr = await fetch(`${SB_URL}/rest/v1/web_orders?select=id,status,is_deleted,deleted_by,points_awarded,erp_pushed_at&limit=10000`, {
   headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}` },
 });
 if (!sr.ok) { console.error(`Supabase said ${sr.status} reading web_orders.`); process.exit(1); }
-const supa = new Map((await sr.json() as Array<{ id: string; status: string; is_deleted: boolean; deleted_by: string | null; points_awarded: boolean }>).map(r => [r.id, r]));
+const supa = new Map((await sr.json() as Array<{ id: string; status: string; is_deleted: boolean; deleted_by: string | null; points_awarded: boolean; erp_pushed_at: string | null }>).map(r => [r.id, r]));
 
 const toCopy: typeof firestore = [];
 const heldErp: string[] = [];
@@ -94,7 +94,10 @@ for (const o of firestore) {
     // Only the 29 Oct clear-out comes back. Test orders and the few deleted
     // one by one on purpose stay deleted.
     if (String(s.deleted_by ?? '').startsWith(CLEARED_29_OCT)) {
-      if (ERP_IMPORTS.has(fsStatus)) heldRestore.push(`${label(o)}  status=${fsStatus}`);
+      // The ERP imports only orders it has never handled (erp_pushed_at null)
+      // in these statuses. One it already handled (e.g. FNL-973631, ERP #201
+      // on 28 Oct) cannot be imported again, so it is safe to restore.
+      if (ERP_IMPORTS.has(fsStatus) && !s.erp_pushed_at) heldRestore.push(`${label(o)}  status=${fsStatus}`);
       else toRestore.push(o);
     }
     continue;
@@ -122,14 +125,14 @@ if (heldErp.length) {
 }
 console.log(`\nStatus to move forward in Supabase: ${statusMoves.length}`);
 for (const m of statusMoves) console.log(`   ${label(m.o)}  ${m.from} -> ${m.to}${m.points ? '  (+ points already awarded)' : ''}`);
-console.log(`\nHistory to restore (cleared 29 Oct, finished in Firestore): ${toRestore.length}`);
+console.log(`\nHistory to restore (cleared 29 Oct; finished, or already handled by the ERP): ${toRestore.length}`);
 {
   const byStatus: Record<string, number> = {};
   for (const o of toRestore) byStatus[String(o.status)] = (byStatus[String(o.status)] || 0) + 1;
   console.log(`   by status: ${Object.entries(byStatus).sort().map(([k, v]) => `${k}: ${v}`).join(', ')}`);
 }
 if (heldRestore.length) {
-  console.log(`\nNOT restored, would go to the ERP packing floor (pending/confirmed in Firestore): ${heldRestore.length}`);
+  console.log(`\nNOT restored, would go to the ERP packing floor (pending/confirmed, never sent to the ERP): ${heldRestore.length}`);
   for (const h of heldRestore) console.log(`   ${h}`);
 }
 if (conflicts.length) {
