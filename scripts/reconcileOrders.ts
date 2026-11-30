@@ -69,6 +69,23 @@ const show = (title: string, rows: string[], note: string) => {
 console.log(`Firestore orders (live there): ${firestore.length}`);
 console.log(`Supabase orders: ${supa.length} (${supa.filter(o => !o.is_deleted).length} live, ${supa.filter(o => o.is_deleted).length} soft-deleted)`);
 
+// When and in what state the missing ones are: old history, or recent real
+// orders? Counts only.
+{
+  const byMonth: Record<string, number> = {};
+  const byStatus: Record<string, number> = {};
+  for (const o of missing) {
+    const raw = o.createdAt as unknown;
+    const ms = typeof raw === 'number' ? raw : Date.parse(String(raw ?? ''));
+    const month = Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 7) : 'no date';
+    byMonth[month] = (byMonth[month] || 0) + 1;
+    byStatus[o.status || 'no status'] = (byStatus[o.status || 'no status'] || 0) + 1;
+  }
+  const fmt = (m: Record<string, number>) => Object.entries(m).sort().map(([k, v]) => `${k}: ${v}`).join(', ');
+  console.log(`\nMissing from Supabase, by month created: ${fmt(byMonth)}`);
+  console.log(`Missing from Supabase, by status:        ${fmt(byStatus)}`);
+}
+
 show('Live in Firestore, MISSING from Supabase', missing.map(label),
   'these would vanish from the dashboard. Copy them before release (POST /api/orders/mirror as staff, or erpMirror.mirrorOrderToSupabase).');
 show('Live in Firestore, DELETED in Supabase', deletedInSupabase.map(label),
