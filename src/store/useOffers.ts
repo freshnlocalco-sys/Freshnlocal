@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { writeSetting } from '../lib/catalogueWrite';
-import { isQuotaError, handleFirestoreError, OperationType } from '../lib/firebase';
+import { isQuotaError, handleFirestoreError, OperationType } from '../lib/auth';
 import { cacheManager, trackSupabaseRead } from '../lib/cacheManager';
 import { fetchWebSetting } from '../lib/webSettings';
 import toast from 'react-hot-toast';

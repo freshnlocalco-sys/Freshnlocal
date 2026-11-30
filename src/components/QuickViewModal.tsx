@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { X, Heart, Plus, Minus, ShoppingBag, Building2 } from 'lucide-react';
 import { Product, useCart } from '../store/useCart';
 import { useWishlist } from '../store/useWishlist';
-import { useAuth } from '../lib/firebase';
+import { useAuth } from '../lib/auth';
 import { getCategoryImage } from '../lib/constants';
 import { useSettings } from '../store/useSettings';
 import { calculateHorecaPrice, getBaseUnit, parseUnitScale, getUnitQuantityConfig, safeAddQuantity, safeSubtractQuantity, formatDisplayUnit, resolveHorecaSubunitPrice } from '../lib/horecaUtils';

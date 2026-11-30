@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { fetchMyOrders } from '../lib/orderHistory';
 import { fetchProductById } from '../lib/catalogue';
-import { handleFirestoreError, OperationType, useAuth, isQuotaError } from '../lib/firebase';
+import { handleFirestoreError, OperationType, useAuth, isQuotaError } from '../lib/auth';
 import { Order, useCart, Product } from '../store/useCart';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { SEO } from '../components/SEO';

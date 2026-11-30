@@ -17,11 +17,11 @@
  * does. Setting a user claims ownership.
  *
  * This is deliberately a module-level variable and not React state: the
- * listeners live outside React (they are module side effects in firebase.ts
- * and otpAuth.ts) and run before any component mounts.
+ * listener lives outside React (a module side effect in otpAuth.ts) and runs
+ * before any component mounts. Since Stage 5 only Supabase signs anyone in.
  */
 
-export type AuthOwner = 'firebase' | 'supabase';
+export type AuthOwner = 'supabase';
 
 let owner: AuthOwner | null = null;
 

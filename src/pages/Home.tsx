@@ -4,7 +4,7 @@ import { Helmet } from 'react-helmet-async';
 import { motion, AnimatePresence } from 'motion/react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, Leaf, Truck, ShieldCheck, Sparkles, TrendingUp, Zap, HelpCircle, ChevronLeft, ChevronRight, Snowflake, Building2, Recycle, PackageCheck, Bike, HeartHandshake, HeartPulse, Search, Bot, RotateCcw, Clock, Trash2 } from 'lucide-react';
-import { useAuth } from '../lib/firebase';
+import { useAuth } from '../lib/auth';
 import { useSettings } from '../store/useSettings';
 import { cacheManager, trackSupabaseRead } from '../lib/cacheManager';
 import { fetchWebSetting } from '../lib/webSettings';

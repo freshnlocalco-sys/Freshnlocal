@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { useAuth, handleFirestoreError, OperationType, isQuotaError, AppUser } from '../lib/firebase';
+import { useAuth, handleFirestoreError, OperationType, isQuotaError, AppUser } from '../lib/auth';
 import { listCustomers, setUserRole } from '../lib/account';
 // Stage 2: every catalogue write goes through the server, straight to Supabase.
 import { upsertProducts, patchProducts, patchProduct, deleteProducts, writeSetting, newClientProductId } from '../lib/catalogueWrite';

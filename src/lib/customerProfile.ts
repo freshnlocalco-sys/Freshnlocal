@@ -16,11 +16,11 @@
  * path moves, rather than rewriting both at once.
  *
  * `uid` is a parameter rather than read from `useAuth` on purpose: reading it
- * would mean importing firebase.ts, which imports this file back.
+ * would mean importing auth.ts, which imports this file back.
  */
 
 import { supabase } from './supabase';
-import type { Address } from './firebase';
+import type { Address } from './auth';
 
 /** True when this browser holds a Supabase customer session. */
 export async function hasSupabaseSession(): Promise<boolean> {

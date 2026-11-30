@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useCart, Product } from '../store/useCart';
-import { useAuth } from '../lib/firebase';
-import { handleFirestoreError, OperationType, deleteUserAddress } from '../lib/firebase';
+import { useAuth } from '../lib/auth';
+import { handleFirestoreError, OperationType, deleteUserAddress } from '../lib/auth';
 import { saveOwnProfile } from '../lib/account';
 import { createOrder } from '../lib/createOrder';
 import { saveProfileFields, saveAddresses } from '../lib/customerProfile';

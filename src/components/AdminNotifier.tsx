@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { useAuth } from '../lib/firebase';
+import { useAuth } from '../lib/auth';
 import { ordersSince } from '../lib/orderAdmin';
 import toast from 'react-hot-toast';
 import { Bell } from 'lucide-react';

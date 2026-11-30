@@ -6,7 +6,7 @@ import Markdown from 'react-markdown';
 import { motion, AnimatePresence } from 'motion/react';
 import toast from 'react-hot-toast';
 import { listChats, saveChat, deleteChat, saveRecipe, deleteSavedRecipe, NoCustomerSessionError } from '../lib/recipeStore';
-import { useAuth } from '../lib/firebase';
+import { useAuth } from '../lib/auth';
 import { useSearchParams } from 'react-router-dom';
 import { SEO } from '../components/SEO';
 

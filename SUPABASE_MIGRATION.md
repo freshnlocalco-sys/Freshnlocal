@@ -680,3 +680,9 @@ Dashboard uploads go to the public bucket `web-images` through a staff-only sign
 # Stage 5: staff sign in to Supabase (built 30 Nov 2026, not released)
 
 Staff and the HoReCa account sign in to Supabase with email + password (logins made by `scripts/staffSetPasswordLinks.ts`), or with a WhatsApp code for a phone that is one staff member's, valid 12 hours. Roles come only from web_users; the client-side `admin@` auto-admin rule, Google sign-in and self sign-up are gone, and the built site no longer contains Firebase. Details, threat model and release steps in **STAGE5_STAFF_SIGNIN.md**. Releasing it needs the owner's go-ahead.
+
+---
+
+# Stage 7: cleanup (Part A built 30 Nov 2026; Part B after release)
+
+Part A removed `firebase-admin`, four finished one-off scripts and the Stage 0 token test, and renamed `src/lib/firebase.ts` to `src/lib/auth.ts`. Part B (bridge routes, the Firebase branch of the sign-in check, the Firestore-reading pre-release scripts, the config files and the `firebase` package) waits until Stages 1–6 have been live a week and the pre-release scripts have run. Checklist in **STAGE7_CLEANUP.md**.

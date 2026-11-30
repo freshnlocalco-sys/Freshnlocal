@@ -1,10 +1,8 @@
 /**
  * Who is signed in, and the small account helpers every page uses.
  *
- * Despite the file name, NOTHING here uses Firebase any more (Stage 5 of
- * removing Firebase, STAGE5_STAFF_SIGNIN.md). The name is kept only so the
- * twenty-odd files importing from it did not have to change in the same step;
- * Stage 7 renames it.
+ * Was src/lib/firebase.ts. Nothing here has used Firebase since Stage 5 of
+ * removing Firebase (STAGE5_STAFF_SIGNIN.md); Stage 7 gave it its real name.
  *
  * Everyone signs in with Supabase:
  *   - customers with phone + WhatsApp code (otpAuth.ts);

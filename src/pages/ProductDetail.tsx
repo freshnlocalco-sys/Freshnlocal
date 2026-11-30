@@ -2,7 +2,7 @@ import React, { useEffect, useState, useMemo } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { SEO } from '../components/SEO';
-import { useAuth } from '../lib/firebase';
+import { useAuth } from '../lib/auth';
 import { Product, useCart } from '../store/useCart';
 import { ArrowLeft, Plus, Minus, ShoppingBag, Sparkles, ShieldCheck, Truck, RotateCcw, Zap, Heart, Building2 } from 'lucide-react';
 import { getCategoryImage } from '../lib/constants';

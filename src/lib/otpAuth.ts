@@ -1,10 +1,10 @@
 /**
  * Customer sign-in: phone number + a one-time code over WhatsApp.
  *
- * This replaces email+password for customers. Staff keep Firebase
- * email+password (see src/lib/firebase.ts) because none of the four staff
- * accounts has a phone number on file, and they are the accounts that gate
- * AdminDashboard.
+ * Customers sign in this way. Staff and the HoReCa account sign in with
+ * Supabase email + password (signInStaffWithPassword below), or with a
+ * WhatsApp code when their phone belongs to exactly one staff account; the
+ * server decides which account a session is (firebaseAuth.ts, Stage 5).
  *
  * WHO GENERATES THE CODE
  *
@@ -35,7 +35,7 @@
  */
 
 import { supabase } from './supabase';
-import { useAuth, type AppUser, type Address } from './firebase';
+import { useAuth, type AppUser, type Address } from './auth';
 import { fetchMe } from './account';
 import { claimAuth, releaseAuth, ownedByOther } from './authSession';
 
@@ -229,7 +229,7 @@ export async function registerCustomer(name: string, email: string): Promise<voi
   useAuth.getState().setUser(appUser);
 }
 
-/** Ends a customer's Supabase session. Staff sign-out goes through firebase.ts. */
+/** Ends the Supabase session. The full sign-out (store included) is signOut in auth.ts. */
 export async function signOutOtp(): Promise<void> {
   if (!supabase) return;
   await supabase.auth.signOut();
@@ -379,9 +379,8 @@ async function loadAppUser(): Promise<AppUser | null> {
 /**
  * Keep `useAuth` in step with the Supabase session.
  *
- * Registered as a module side effect, matching how firebase.ts registers its
- * own listener, so both are live from first paint. The ownership check is what
- * stops the two of them from undoing each other -- see authSession.ts.
+ * Registered as a module side effect, so it is live from first paint. It is the
+ * only sign-in listener since Stage 5 (Firebase's is gone).
  */
 if (supabase) {
   supabase.auth.onAuthStateChange(async (event, session) => {

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { fetchMyOrders } from '../lib/orderHistory';
-import { useAuth, signOut, isQuotaError, deleteUserAddress, setDefaultUserAddress, deleteUserLegacyAddress, updateUserDisplayName, sendPasswordReset } from '../lib/firebase';
+import { useAuth, signOut, isQuotaError, deleteUserAddress, setDefaultUserAddress, deleteUserLegacyAddress, updateUserDisplayName, sendPasswordReset } from '../lib/auth';
 import { notifySignOutSuccess, notifyPasswordResetSuccess, getHumanAuthErrorMessage } from '../lib/authNotifications';
 import { listSavedRecipes, deleteSavedRecipe } from '../lib/recipeStore';
 import { fetchProductById } from '../lib/catalogue';

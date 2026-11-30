@@ -8,13 +8,13 @@
  * cannot -- the rules let a Supabase session act only as a customer -- so
  * their account comes through here.
  *
- * Imports only types from ./firebase, which imports this file: keeping it that
+ * Imports only types from ./auth, which imports this file: keeping it that
  * way is what stops the two from loading each other in a loop.
  */
 
 import { supabase } from './supabase';
 import { readApiJson } from './apiJson';
-import type { AppUser, Address } from './firebase';
+import type { AppUser, Address } from './auth';
 
 async function token(): Promise<string | null> {
   if (!supabase) return null;

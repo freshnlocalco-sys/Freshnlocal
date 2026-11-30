@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { useProducts } from '../store/useProducts';
-import { handleFirestoreError, OperationType, isQuotaError, useAuth } from '../lib/firebase';
+import { handleFirestoreError, OperationType, isQuotaError, useAuth } from '../lib/auth';
 import { Product, useCart } from '../store/useCart';
 import { Search, ShoppingBag, ArrowRight, Zap, Sparkles, History, TrendingUp, X, Filter } from 'lucide-react';
 import { useSearchParams, Link, useNavigate } from 'react-router-dom';

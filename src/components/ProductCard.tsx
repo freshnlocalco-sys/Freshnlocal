@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ShoppingBag, Heart, Plus, Minus, Building2, RotateCcw } from 'lucide-react';
 import { useCart, Product } from '../store/useCart';
-import { useAuth } from '../lib/firebase';
+import { useAuth } from '../lib/auth';
 import { getCategoryImage } from '../lib/constants';
 import { useSettings } from '../store/useSettings';
 import { useWishlist } from '../store/useWishlist';
