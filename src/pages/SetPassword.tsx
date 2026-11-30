@@ -13,6 +13,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
+import { readRecoveryFragment } from '../lib/recoveryLink';
 import { SEO } from '../components/SEO';
 
 type Stage = 'checking' | 'ready' | 'invalid' | 'saving' | 'done';
@@ -26,20 +27,45 @@ export function SetPassword() {
 
   useEffect(() => {
     if (!supabase) { setStage('invalid'); return; }
-    // Supabase reports an expired or used link in the address, not as a session.
-    const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-    if (hash.get('error') || hash.get('error_code')) { setStage('invalid'); return; }
+    // The link's session arrives in the address fragment. The shop's client
+    // never reads the fragment itself (detectSessionInUrl is off), so this page
+    // does: see src/lib/recoveryLink.ts.
+    const fragment = readRecoveryFragment(window.location.hash);
+    // Take the tokens out of the address bar straight away, so they are not
+    // left in history, a screenshot or a copied address.
+    if (window.location.hash) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+    if (fragment.kind === 'error') { setStage('invalid'); return; }
 
     let settled = false;
+    if (fragment.kind === 'tokens') {
+      void supabase.auth
+        .setSession({ access_token: fragment.accessToken, refresh_token: fragment.refreshToken })
+        .then(({ data, error: err }) => {
+          if (err) console.warn('[SET PASSWORD] session', err.status, err.message);
+          settled = true;
+          setStage(!err && data.session ? 'ready' : 'invalid');
+        })
+        // A mangled token (a link cut short when copied) makes the client
+        // throw rather than return an error; without this the page would
+        // sit on "checking" for ever.
+        .catch((err: unknown) => {
+          console.warn('[SET PASSWORD] session', err instanceof Error ? err.message : err);
+          settled = true;
+          setStage('invalid');
+        });
+    }
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       if (session && (event === 'PASSWORD_RECOVERY' || event === 'SIGNED_IN' || event === 'INITIAL_SESSION')) {
         settled = true;
         setStage('ready');
       }
     });
-    // The link's tokens are read from the address on load; give it a moment.
+    // No tokens in the address (a reload, or React running this twice in
+    // development after the address was cleaned): use a session already set.
     const timer = setTimeout(async () => {
-      if (settled) return;
+      if (settled || fragment.kind === 'tokens') return;
       const { data } = await supabase!.auth.getSession();
       setStage(data.session ? 'ready' : 'invalid');
     }, 1500);
