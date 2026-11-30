@@ -1,12 +1,12 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth, auth, db, handleFirestoreError, OperationType, isQuotaError, AppUser } from '../lib/firebase';
-import { collection, query, getDocs, doc, updateDoc, deleteDoc } from 'firebase/firestore';
+import { collection, query, getDocs, doc, updateDoc } from 'firebase/firestore';
 // Stage 2: every catalogue write goes through the server, straight to Supabase.
 import { upsertProducts, patchProducts, patchProduct, deleteProducts, writeSetting, newClientProductId } from '../lib/catalogueWrite';
 import { fetchCatalogue } from '../lib/catalogue';
 import { fetchWebSetting } from '../lib/webSettings';
-import { fetchAllReviews, awardOrderPoints } from '../lib/reviews';
+import { fetchAllReviews, awardOrderPoints, deleteReview as deleteReviewOnServer } from '../lib/reviews';
 import { uploadImage, type ImageFolder } from '../lib/imageUpload';
 import { Package, Users, ShoppingBag, Plus, Minus, Trash2, Upload, Download, FileSpreadsheet, Sparkles, Sliders, Check, FileText, Edit2, ChevronDown, ChevronUp, Filter, Calendar, TrendingUp, X, Star, Globe, GripVertical, Search, Calculator, Mail, Gift, Printer, Hash, PowerOff, RotateCcw, Ban, EyeOff, CheckCircle2, AlertCircle, Eye, Tag } from 'lucide-react';
 import { Product } from '../store/useCart';
@@ -560,6 +560,9 @@ export function AdminDashboard() {
   };
 
   const [reviews, setReviews] = useState<any[]>([]);
+  // The review waiting on the delete confirmation, and whether the delete is in flight.
+  const [reviewToDelete, setReviewToDelete] = useState<any | null>(null);
+  const [deletingReview, setDeletingReview] = useState(false);
   const [loading, setLoading] = useState(true);
   const [isUploading, setIsUploading] = useState(false);
   const uploadedUrlsCache = useRef<Record<string, string>>({});
@@ -4358,14 +4361,24 @@ export function AdminDashboard() {
     }
   };
 
+  // Reviews live in Supabase (web_reviews). This used to delete from
+  // Firestore, which the shop no longer reads: it said "deleted" and the
+  // review stayed up. Now it goes through the staff-checked server route,
+  // which soft-deletes the row, and the list changes only once the server
+  // confirms.
   const deleteReview = async (reviewId: string) => {
+    setDeletingReview(true);
     try {
-      await deleteDoc(doc(db, 'reviews', reviewId));
-      setReviews(reviews.filter(r => r.id !== reviewId));
-      toast.success("Review deleted successfully");
+      const result = await deleteReviewOnServer(reviewId);
+      if (!result.ok) throw new Error(result.reason || 'the server refused it');
+      setReviews(prev => prev.filter(r => r.id !== reviewId));
+      setReviewToDelete(null);
+      toast.success('Review deleted. It no longer shows on the shop.');
     } catch (error) {
-      console.error(error);
-      toast.error("Failed to delete review");
+      console.error('[REVIEWS] delete failed:', error);
+      toast.error(`Review not deleted: ${error instanceof Error ? error.message : 'please try again'}`);
+    } finally {
+      setDeletingReview(false);
     }
   };
 
@@ -6690,7 +6703,7 @@ export function AdminDashboard() {
                     </div>
                     
                     <button
-                      onClick={() => deleteReview(review.id!)}
+                      onClick={() => setReviewToDelete(review)}
                       className="shrink-0 p-2 text-muted-foreground hover:bg-red-50 hover:text-red-500 rounded-xl border border-transparent hover:border-red-100 transition-colors"
                       title="Delete Review"
                     >
@@ -7303,6 +7316,53 @@ export function AdminDashboard() {
       )}
 
       {/* Custom Deletion Confirmation Modal: Orders */}
+      {reviewToDelete && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4"
+          onKeyDown={(e) => { if (e.key === 'Escape' && !deletingReview) setReviewToDelete(null); }}
+        >
+          <div className="fixed inset-0 bg-background/80 backdrop-blur-sm" onClick={() => { if (!deletingReview) setReviewToDelete(null); }} />
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="delete-review-title"
+            aria-describedby="delete-review-body"
+            className="bg-secondary border border-border rounded-2xl max-w-md w-full p-6 shadow-2xl relative z-10 animate-in fade-in zoom-in-95 duration-200"
+          >
+            <h3 id="delete-review-title" className="text-lg font-black uppercase text-foreground">
+              Delete {reviewToDelete.userName ? `${reviewToDelete.userName}'s` : 'this'} review?
+            </h3>
+            <div id="delete-review-body">
+              <p className="text-xs text-muted-foreground mt-2">
+                {reviewToDelete.rating ? `${reviewToDelete.rating}★ on product ${reviewToDelete.productId}: ` : ''}
+                "{String(reviewToDelete.comment ?? '').slice(0, 120)}{String(reviewToDelete.comment ?? '').length > 120 ? '…' : ''}"
+              </p>
+              <p className="text-[11px] text-foreground mt-3">
+                It will be removed from the shop and from the product's rating. The record is kept, so it can be restored in the database if needed.
+              </p>
+            </div>
+            <div className="flex justify-end gap-3 mt-6">
+              <button
+                autoFocus
+                disabled={deletingReview}
+                onClick={() => setReviewToDelete(null)}
+                className="px-4 py-2 border border-border rounded-xl text-[10px] font-extrabold uppercase tracking-widest text-muted-foreground hover:bg-muted/10 transition-all cursor-pointer disabled:opacity-50"
+              >
+                Keep review
+              </button>
+              <button
+                disabled={deletingReview}
+                onClick={() => deleteReview(reviewToDelete.id)}
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-[10px] font-extrabold uppercase tracking-widest transition-all cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                {deletingReview ? 'Deleting…' : 'Delete review'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {orderToDelete && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
           <div className="fixed inset-0 bg-background/80 backdrop-blur-sm" onClick={() => setOrderToDelete(null)} />
