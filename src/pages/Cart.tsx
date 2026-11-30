@@ -1232,7 +1232,7 @@ export function Cart() {
                         <div className="w-14 h-14 rounded-xl bg-neutral-50 border border-emerald-500/20 overflow-hidden shrink-0 flex items-center justify-center">
                           {gift.imageUrl ? (
                             <img 
-                              src={gift.imageUrl} 
+                              src={gift.imageUrl || undefined} 
                               alt={gift.name} 
                               className="w-full h-full object-contain p-1"
                               referrerPolicy="no-referrer"
@@ -1289,7 +1289,7 @@ export function Cart() {
                   <div className="w-12 h-12 rounded-xl bg-white border border-emerald-500/20 flex items-center justify-center shrink-0 overflow-hidden shadow-2xs">
                     {effectiveGifts[0]?.imageUrl ? (
                       <img 
-                        src={effectiveGifts[0].imageUrl} 
+                        src={effectiveGifts[0].imageUrl || undefined} 
                         alt={effectiveGifts[0].name} 
                         className="w-full h-full object-contain p-1"
                         referrerPolicy="no-referrer"
@@ -1484,7 +1484,7 @@ export function Cart() {
                       <div className="w-20 h-[60px] sm:w-24 sm:h-[72px] bg-white border border-emerald-500/30 rounded-xl overflow-hidden shrink-0 relative shadow-2xs flex items-center justify-center">
                         {giftItem.imageUrl ? (
                           <img 
-                            src={giftItem.imageUrl} 
+                            src={giftItem.imageUrl || undefined} 
                             alt={giftItem.name} 
                             loading="lazy"
                             className="w-full h-full object-contain object-center p-1"

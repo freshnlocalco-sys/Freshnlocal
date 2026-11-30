@@ -4,6 +4,7 @@ import { Product, useCart } from '../store/useCart';
 import { useWishlist } from '../store/useWishlist';
 import { useAuth } from '../lib/auth';
 import { getCategoryImage } from '../lib/constants';
+import { NoImage } from './NoImage';
 import { useSettings } from '../store/useSettings';
 import { calculateHorecaPrice, getBaseUnit, parseUnitScale, getUnitQuantityConfig, safeAddQuantity, safeSubtractQuantity, formatDisplayUnit, resolveHorecaSubunitPrice } from '../lib/horecaUtils';
 import { useHorecaPrices } from '../store/useHorecaPrices';
@@ -112,6 +113,9 @@ export function QuickViewModal({ product, onClose }: QuickViewModalProps) {
               </span>
             </div>
           )}
+          {!productImgSrc ? (
+            <NoImage name={product.name} className="w-full h-full" />
+          ) : (
           <img 
             src={productImgSrc} 
             alt={product.name}
@@ -126,6 +130,7 @@ export function QuickViewModal({ product, onClose }: QuickViewModalProps) {
             className={`w-full h-full object-contain object-center transition-all duration-300 ${product.inStock === false ? 'grayscale opacity-75' : ''}`}
             referrerPolicy="no-referrer"
           />
+          )}
           <button
             onClick={() => {
               if (inWishlist) {

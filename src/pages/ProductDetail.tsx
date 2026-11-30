@@ -6,6 +6,7 @@ import { useAuth } from '../lib/auth';
 import { Product, useCart } from '../store/useCart';
 import { ArrowLeft, Plus, Minus, ShoppingBag, Sparkles, ShieldCheck, Truck, RotateCcw, Zap, Heart, Building2 } from 'lucide-react';
 import { getCategoryImage } from '../lib/constants';
+import { NoImage } from '../components/NoImage';
 import { useSettings } from '../store/useSettings';
 import { useProducts } from '../store/useProducts';
 import { useWishlist } from '../store/useWishlist';
@@ -279,6 +280,9 @@ export function ProductDetail() {
               }`} 
             />
           </button>
+          {!productImgSrc ? (
+            <NoImage name={product.name} className="absolute inset-0 w-full h-full" />
+          ) : (
           <img 
             src={productImgSrc} 
             alt={product.name}
@@ -293,6 +297,7 @@ export function ProductDetail() {
             className={`absolute inset-0 w-full h-full object-contain object-center transition-all duration-300 ${product.inStock === false ? 'grayscale opacity-75' : ''}`}
             referrerPolicy="no-referrer"
           />
+          )}
         </div>
 
         {/* Product Configurations Panel */}

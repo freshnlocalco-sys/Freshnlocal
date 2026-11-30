@@ -342,7 +342,7 @@ export function Orders() {
                       <div className="flex items-center gap-4">
                         {product.imageUrl ? (
                           <div className="w-16 aspect-[4/3] rounded-xl overflow-hidden bg-white dark:bg-white border border-border flex-shrink-0">
-                            <img src={product.imageUrl} alt={product.name} loading="lazy" className="w-full h-full object-contain object-center" />
+                            <img src={product.imageUrl || undefined} alt={product.name} loading="lazy" className="w-full h-full object-contain object-center" />
                           </div>
                         ) : (
                           <div className="w-16 aspect-[4/3] bg-background border border-border rounded-xl flex items-center justify-center flex-shrink-0">

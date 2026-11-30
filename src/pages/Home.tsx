@@ -370,6 +370,9 @@ function HeroImage({ src, alt }: { src: string, alt: string }) {
     }
   }, [src]);
 
+  // A banner saved without an image: draw nothing rather than <img src="">.
+  if (!src) return null;
+
   return (
     <div className="w-full h-full relative">
       {!imageLoaded && <div className="absolute inset-0 bg-secondary/20 animate-pulse" />}

@@ -120,7 +120,7 @@ export function StickyMiniCartBar({ freeDeliveryThreshold = 1000 }: StickyMiniCa
                       style={{ zIndex: 10 - idx }}
                     >
                       <img
-                        src={prod.imageUrl}
+                        src={prod.imageUrl || undefined}
                         alt={prod.name}
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"

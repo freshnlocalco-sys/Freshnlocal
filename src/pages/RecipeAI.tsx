@@ -1207,7 +1207,7 @@ export function RecipeAI() {
                             {msg.suggestedProducts.map(item => (
                               <div key={`${msg.id}-item-${item.id}`} className="flex items-center gap-3 p-2.5 rounded-xl border border-border/70 hover:border-primary/40 transition-all bg-secondary/15">
                                 <div className="w-12 h-12 rounded-lg bg-white shrink-0 p-1 border border-border/40 flex items-center justify-center overflow-hidden">
-                                  <img src={item.imageUrl} alt={item.name} className="w-full h-full object-contain" referrerPolicy="no-referrer" />
+                                  <img src={item.imageUrl || undefined} alt={item.name} className="w-full h-full object-contain" referrerPolicy="no-referrer" />
                                 </div>
                                 <div className="flex-1 min-w-0">
                                   <h5 className="text-[10px] font-black uppercase truncate text-foreground">{item.name}</h5>

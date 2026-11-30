@@ -616,7 +616,7 @@ export function OffersSettings() {
                         <div className="w-14 h-14 rounded-xl bg-neutral-50 border border-border overflow-hidden shrink-0 flex items-center justify-center">
                           {item.imageUrl ? (
                             <img 
-                              src={item.imageUrl} 
+                              src={item.imageUrl || undefined} 
                               alt={item.name} 
                               referrerPolicy="no-referrer"
                               className="w-full h-full object-contain p-1"
@@ -723,7 +723,7 @@ export function OffersSettings() {
                         <div className="w-11 h-11 bg-white border border-border rounded-lg overflow-hidden shrink-0 flex items-center justify-center">
                           {prod.imageUrl ? (
                             <img 
-                              src={prod.imageUrl} 
+                              src={prod.imageUrl || undefined} 
                               alt={prod.name} 
                               className="w-full h-full object-contain p-1"
                               referrerPolicy="no-referrer"
@@ -839,7 +839,7 @@ export function OffersSettings() {
                           <div className="w-12 h-12 rounded-xl bg-white border border-border overflow-hidden shrink-0 flex items-center justify-center">
                             {item.imageUrl ? (
                               <img 
-                                src={item.imageUrl} 
+                                src={item.imageUrl || undefined} 
                                 alt={item.name} 
                                 className="w-full h-full object-contain p-1"
                                 referrerPolicy="no-referrer"
@@ -882,7 +882,7 @@ export function OffersSettings() {
                       <div className="w-12 h-12 rounded-xl bg-white border border-emerald-500/20 overflow-hidden shrink-0 flex items-center justify-center">
                         {item.imageUrl ? (
                           <img 
-                            src={item.imageUrl} 
+                            src={item.imageUrl || undefined} 
                             alt={item.name} 
                             className="w-full h-full object-contain p-1"
                             referrerPolicy="no-referrer"
