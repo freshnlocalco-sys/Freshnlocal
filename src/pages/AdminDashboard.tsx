@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { formatRupees, sumRupees, toPaise } from '../lib/money';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth, handleFirestoreError, OperationType, isQuotaError, AppUser } from '../lib/auth';
 import { listCustomers, setUserRole } from '../lib/account';
@@ -1180,7 +1181,8 @@ export function AdminDashboard() {
           productCounts[prod.id] = { name: prod.name || 'Unknown Product', quantity: 0, revenue: 0 };
         }
         productCounts[prod.id].quantity += item.quantity || 0;
-        productCounts[prod.id].revenue += (item.quantity || 0) * (prod.price || 0);
+        // In paise, so many lines add up without leftovers (src/lib/money.ts).
+        productCounts[prod.id].revenue = (toPaise(productCounts[prod.id].revenue) + toPaise((item.quantity || 0) * (prod.price || 0))) / 100;
       });
     });
     return Object.values(productCounts).sort((a, b) => b.quantity - a.quantity).slice(0, 5);
@@ -4352,7 +4354,7 @@ export function AdminDashboard() {
               </div>
               <div className="slice-bento !p-4 sm:!p-5 flex flex-col gap-1 sm:gap-2">
                 <span className="text-muted-foreground text-[9px] sm:text-[10px] font-black uppercase tracking-widest">Total Revenue</span>
-                <span className="text-2xl sm:text-3xl font-black text-primary tracking-tighter">₹{filteredOrders.filter(o => o.status !== 'cancelled').reduce((sum, o) => sum + (Number(o.totalAmount) || 0), 0)}</span>
+                <span className="text-2xl sm:text-3xl font-black text-primary tracking-tighter">₹{formatRupees(sumRupees(filteredOrders.filter(o => o.status !== 'cancelled').map(o => o.totalAmount)))}</span>
               </div>
               <div className="slice-bento !p-4 sm:!p-5 flex flex-col gap-1 sm:gap-2">
                 <span className="text-muted-foreground text-[9px] sm:text-[10px] font-black uppercase tracking-widest">Total Pending</span>
@@ -4369,7 +4371,7 @@ export function AdminDashboard() {
                       <span className="text-xs font-bold text-foreground truncate">{p.name}</span>
                       <div className="flex justify-between items-center text-[9px]">
                         <span className="text-muted-foreground font-bold">{p.quantity} units</span>
-                        <span className="text-primary font-mono font-black">₹{p.revenue}</span>
+                        <span className="text-primary font-mono font-black">₹{formatRupees(p.revenue)}</span>
                       </div>
                     </div>
                   ))}
