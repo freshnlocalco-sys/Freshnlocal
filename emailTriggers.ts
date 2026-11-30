@@ -21,9 +21,23 @@ import nodemailer from 'nodemailer';
 let transporter: nodemailer.Transporter | null = null;
 
 /**
+ * Whether a missing or rejected SMTP login may fall back to the Ethereal test
+ * sandbox. Never on a deployment: the sandbox accepts every message and
+ * delivers none, so an order was being recorded as "confirmation sent" while
+ * the customer received nothing (FNL-470737, 30 Nov 2026). On a deployment a
+ * mail login that does not work is an error the caller logs, and the order's
+ * email flags stay unset so the gap is visible.
+ */
+export const emailSandboxAllowed = (env: Record<string, string | undefined> = process.env): boolean =>
+  env.NODE_ENV !== 'production' && !env.VERCEL;
+
+/**
  * Creates or retrieves the Nodemailer transporter.
  * If SMTP environment variables are set in .env, it uses them.
- * Otherwise, it creates a dynamic Ethereal test account so that the emails can be viewed online in real time.
+ * Otherwise, outside a deployment only (emailSandboxAllowed), it creates a
+ * dynamic Ethereal test account so that the emails can be viewed online.
+ * On a deployment it throws instead, and nothing is cached, so the next send
+ * tries the login again.
  */
 async function getTransporter(): Promise<nodemailer.Transporter> {
   if (transporter) return transporter;
@@ -69,8 +83,15 @@ async function getTransporter(): Promise<nodemailer.Transporter> {
       if (String(user).includes('gmail.com')) {
         console.warn(`[EMAIL SETUP] 💡 TIP: For Gmail accounts, you MUST use an "App Password" (16-letter code generated from Google Account Settings -> Security), not your normal account password. Gmail blocks normal passwords by default.\n`);
       }
-      console.warn(`[EMAIL SETUP] Falling back to Ethereal Mail sandbox so checkout/polling flows don't crash/block...`);
+      if (!emailSandboxAllowed()) {
+        console.error(JSON.stringify({ event: 'email.transport_unavailable', error_code: 'DEPENDENCY_ERROR', reason: 'smtp_login_rejected', dependency: 'smtp' }));
+        throw new Error('SMTP login was rejected; no email sent. Check SMTP_USER / SMTP_PASS.');
+      }
+      console.warn(`[EMAIL SETUP] Falling back to Ethereal Mail sandbox (local development only)...`);
     }
+  } else if (!emailSandboxAllowed()) {
+    console.error(JSON.stringify({ event: 'email.transport_unavailable', error_code: 'DEPENDENCY_ERROR', reason: 'smtp_not_configured', dependency: 'smtp' }));
+    throw new Error('SMTP is not configured; no email sent. Set SMTP_HOST, SMTP_USER and SMTP_PASS.');
   }
 
   // Fallback to Ethereal Mail
