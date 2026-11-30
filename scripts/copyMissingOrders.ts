@@ -49,7 +49,14 @@ if (!supabaseConfigured()) { console.error('SUPABASE_URL and SUPABASE_SERVICE_RO
 const SB_URL = process.env.SUPABASE_URL!.replace(/\/$/, '');
 const SB_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY!;
 
-const RANK: Record<string, number> = { pending: 0, confirmed: 1, ready: 2, shipped: 2, takeaway: 3, delivered: 3 };
+/**
+ * Statuses a person decided, for orders the rules above leave alone.
+ * 30 Nov 2026, owner: FNL-465347 was cancelled (Firestore said cancelled,
+ * Supabase said shipped).
+ */
+const DECIDED: Record<string, string> = { OBXeSKfWRpXz0jQs59L8: 'cancelled' };
+
+const RANK: Record<string, number> ={ pending: 0, confirmed: 1, ready: 2, shipped: 2, takeaway: 3, delivered: 3 };
 const ERP_IMPORTS = new Set(['pending', 'confirmed']);
 const label = (o: { id: string; orderNumber?: unknown }) => `${o.orderNumber ?? '(no number)'} ${o.id}`;
 
@@ -73,7 +80,12 @@ for (const o of firestore) {
     else toCopy.push(o);
     continue;
   }
-  if (s.is_deleted || s.status === fsStatus) continue;
+  if (s.is_deleted) continue;
+  if (DECIDED[o.id] && s.status !== DECIDED[o.id]) {
+    statusMoves.push({ o, from: s.status, to: DECIDED[o.id], points: false });
+    continue;
+  }
+  if (s.status === fsStatus) continue;
   if (fsStatus === 'cancelled' || s.status === 'cancelled') {
     conflicts.push(`${label(o)}  firestore=${fsStatus}  supabase=${s.status}`);
     continue;
