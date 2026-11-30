@@ -86,16 +86,101 @@ interface OrderRow {
   points_awarded: boolean | null; points_awarded_at: string | null;
   ship_name: string | null; ship_phone: string | null; ship_email: string | null; ship_address: string | null;
   created_at: string; updated_at: string | null;
+  confirmation_email_sent?: boolean | null; shipping_email_status?: string | null;
+  price_updated_email_pending?: boolean | null;
   web_order_items: ItemRow[] | null;
 }
+export type { OrderRow };
 
-const SELECT = [
+export const ORDER_SELECT = [
   'id', 'order_number', 'user_id', 'customer_type', 'is_horeca', 'status',
   'payment_method', 'delivery_method', 'free_gift', 'total_amount', 'discount',
   'points_earned', 'points_redeemed', 'points_awarded', 'points_awarded_at',
   'ship_name', 'ship_phone', 'ship_email', 'ship_address', 'created_at', 'updated_at',
   'web_order_items(sku,product_name,unit,pack_size,quantity,unit_price,original_price)',
 ].join(',');
+
+/** The admin list also needs the email flags the dashboard shows and resets. */
+export const ADMIN_ORDER_SELECT = `${ORDER_SELECT},confirmation_email_sent,shipping_email_status,price_updated_email_pending`;
+
+/**
+ * web_orders rows (with their web_order_items) in the nested shape Firestore
+ * held and every order screen renders. Shared by the customer's history and
+ * the admin dashboard's list (orderAdmin.ts), so an order looks the same to
+ * both.
+ */
+export async function shapeOrders(rows: OrderRow[]): Promise<Array<Record<string, any>>> {
+  // Images and categories live on the product, not on the frozen order line,
+  // so they are fetched once for every product the customer has ever ordered
+  // rather than per line. A product since deleted simply has no image, which
+  // is what the old Firestore orders did too when the snapshot lacked one.
+  const ids = [...new Set(rows.flatMap(o => (o.web_order_items ?? []).map(i => productIdFromSku(i.sku))).filter(Boolean))];
+  const byId = new Map<string, { image_url: string | null; category: string | null }>();
+  if (ids.length) {
+    const list = ids.map(id => `"${id}"`).join(',');
+    const products = await get<Array<{ id: string; image_url: string | null; category: string | null }>>(
+      `web_products?select=id,image_url,category&id=in.(${encodeURIComponent(list)})`,
+    );
+    for (const p of products) byId.set(p.id, { image_url: p.image_url, category: p.category });
+  }
+
+  return rows.map(o => {
+    const gift = o.free_gift;
+    return {
+      id: o.id,
+      orderNumber: o.order_number ?? undefined,
+      userId: o.user_id,
+      customerType: o.customer_type ?? undefined,
+      isHoreca: o.is_horeca === true,
+      status: String(o.status ?? 'pending'),
+      totalAmount: num(o.total_amount),
+      discount: num(o.discount),
+      pointsEarned: num(o.points_earned),
+      pointsRedeemed: num(o.points_redeemed),
+      pointsAwarded: o.points_awarded === true,
+      pointsAwardedAt: o.points_awarded_at ? ms(o.points_awarded_at) : undefined,
+      paymentMethod: o.payment_method ?? undefined,
+      deliveryMethod: o.delivery_method ?? undefined,
+      // Both the nested object and the legacy top-level fields, because
+      // different pages read different ones and neither should have to care.
+      shippingDetails: {
+        name: o.ship_name ?? undefined,
+        phone: o.ship_phone ?? undefined,
+        email: o.ship_email ?? undefined,
+        address: o.ship_address ?? undefined,
+      },
+      address: o.ship_address ?? undefined,
+      phone: o.ship_phone ?? undefined,
+      // free_gift is one jsonb column holding whichever shape the order had.
+      freeGiftsAwarded: Array.isArray(gift) ? gift : gift ? [gift] : [],
+      freeGiftAwarded: Array.isArray(gift) ? (gift[0] ?? null) : (gift ?? null),
+      items: (o.web_order_items ?? []).map(i => {
+        const p = byId.get(productIdFromSku(i.sku));
+        return {
+          product: {
+            // The SKU, because that is what Firestore stored as product.id
+            // and what Reorder puts back in the cart.
+            id: i.sku,
+            name: i.product_name,
+            price: num(i.unit_price),
+            unit: i.unit,
+            imageUrl: p?.image_url ?? '',
+            category: p?.category ?? 'General',
+            ...(i.original_price != null ? { originalPrice: num(i.original_price) } : {}),
+            ...(i.pack_size ? { packSize: i.pack_size } : {}),
+          },
+          quantity: num(i.quantity),
+        };
+      }),
+      createdAt: ms(o.created_at),
+      updatedAt: o.updated_at ? ms(o.updated_at) : undefined,
+      // Only the admin list selects these; for a customer they stay absent.
+      ...(o.confirmation_email_sent !== undefined ? { confirmationEmailSent: o.confirmation_email_sent === true } : {}),
+      ...(o.shipping_email_status !== undefined ? { shippingEmailStatus: o.shipping_email_status ?? null } : {}),
+      ...(o.price_updated_email_pending !== undefined ? { priceUpdatedEmailPending: o.price_updated_email_pending === true } : {}),
+    };
+  });
+}
 
 export interface OrderHistoryReply { status: number; body: Record<string, any>; }
 
@@ -116,77 +201,12 @@ export async function handleOrderHistoryRequest(rawBody: unknown): Promise<Order
 
   try {
     const rows = await get<OrderRow[]>(
-      `web_orders?select=${encodeURIComponent(SELECT)}` +
+      `web_orders?select=${encodeURIComponent(ORDER_SELECT)}` +
       `&user_id=eq.${encodeURIComponent(caller.uid)}` +
       `&is_deleted=eq.false&order=created_at.desc&limit=200`,
     );
 
-    // Images and categories live on the product, not on the frozen order line,
-    // so they are fetched once for every product the customer has ever ordered
-    // rather than per line. A product since deleted simply has no image, which
-    // is what the old Firestore orders did too when the snapshot lacked one.
-    const ids = [...new Set(rows.flatMap(o => (o.web_order_items ?? []).map(i => productIdFromSku(i.sku))).filter(Boolean))];
-    const byId = new Map<string, { image_url: string | null; category: string | null }>();
-    if (ids.length) {
-      const list = ids.map(id => `"${id}"`).join(',');
-      const products = await get<Array<{ id: string; image_url: string | null; category: string | null }>>(
-        `web_products?select=id,image_url,category&id=in.(${encodeURIComponent(list)})`,
-      );
-      for (const p of products) byId.set(p.id, { image_url: p.image_url, category: p.category });
-    }
-
-    const orders = rows.map(o => {
-      const gift = o.free_gift;
-      return {
-        id: o.id,
-        orderNumber: o.order_number ?? undefined,
-        userId: o.user_id,
-        customerType: o.customer_type ?? undefined,
-        isHoreca: o.is_horeca === true,
-        status: String(o.status ?? 'pending'),
-        totalAmount: num(o.total_amount),
-        discount: num(o.discount),
-        pointsEarned: num(o.points_earned),
-        pointsRedeemed: num(o.points_redeemed),
-        pointsAwarded: o.points_awarded === true,
-        pointsAwardedAt: o.points_awarded_at ? ms(o.points_awarded_at) : undefined,
-        paymentMethod: o.payment_method ?? undefined,
-        deliveryMethod: o.delivery_method ?? undefined,
-        // Both the nested object and the legacy top-level fields, because
-        // different pages read different ones and neither should have to care.
-        shippingDetails: {
-          name: o.ship_name ?? undefined,
-          phone: o.ship_phone ?? undefined,
-          email: o.ship_email ?? undefined,
-          address: o.ship_address ?? undefined,
-        },
-        address: o.ship_address ?? undefined,
-        phone: o.ship_phone ?? undefined,
-        // free_gift is one jsonb column holding whichever shape the order had.
-        freeGiftsAwarded: Array.isArray(gift) ? gift : gift ? [gift] : [],
-        freeGiftAwarded: Array.isArray(gift) ? (gift[0] ?? null) : (gift ?? null),
-        items: (o.web_order_items ?? []).map(i => {
-          const p = byId.get(productIdFromSku(i.sku));
-          return {
-            product: {
-              // The SKU, because that is what Firestore stored as product.id
-              // and what Reorder puts back in the cart.
-              id: i.sku,
-              name: i.product_name,
-              price: num(i.unit_price),
-              unit: i.unit,
-              imageUrl: p?.image_url ?? '',
-              category: p?.category ?? 'General',
-              ...(i.original_price != null ? { originalPrice: num(i.original_price) } : {}),
-              ...(i.pack_size ? { packSize: i.pack_size } : {}),
-            },
-            quantity: num(i.quantity),
-          };
-        }),
-        createdAt: ms(o.created_at),
-        updatedAt: o.updated_at ? ms(o.updated_at) : undefined,
-      };
-    });
+    const orders = await shapeOrders(rows);
 
     return { status: 200, body: { ok: true, orders } };
   } catch (err) {

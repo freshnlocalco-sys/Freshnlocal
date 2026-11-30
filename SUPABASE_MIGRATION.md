@@ -600,3 +600,89 @@ redeploy. No code change, no database change.
 Unrelated gap noticed while looking: the client calls
 `/api/emails/send-status-email`, and `api/emails/` contains only
 `cancel-order.ts`. That endpoint 404s in production. Pre-existing, untouched.
+
+---
+
+# Removing Firebase entirely — Stage 1 done (28 Nov 2026)
+
+Decision on 28 Nov 2026: remove all of Firebase (Firestore, Auth, Storage), one stage at a time. The stages are: read-only parts, then admin writes, orders, HORECA prices and recipes, staff sign-in, Storage, and finally the packages.
+
+## The catalogue drift, and what actually caused it
+
+On 28 Nov the storefront read `web_products`, but nothing had been written there since 28 Oct. Measured:
+- Firestore had 472 products and Supabase 449.
+- 25 products existed only in Firestore, 22 of them active.
+- 288 shared products differed, all with Firestore newer: 97 prices, 31 stock flags, 43 activations and 209 categories.
+
+**Corrected cause (traced the same day).** The mirror was not broken. It had never run in production:
+- The Supabase catalogue reads and the mirror were built on `dev` on 28 Oct (82500ed).
+- Production stayed on `main` builds without them (8a96b8b, 12 Nov) and kept reading Firestore, so the live shop was correct throughout November.
+- The 27 Nov release (7b76fec, 10:29 IST) shipped both. From then on, the live shop read a Supabase copy last filled on 28 Oct.
+- The newest admin product edit in Firestore is 26 Nov 08:38 UTC, before that release. So the production mirror had not had a single edit to copy, and is untested rather than known to be failing.
+
+The admin rows in `web_users` are present and live (6 admin, 1 horeca_admin), so the mirror's admin check would pass for those accounts. Production also has `SUPABASE_URL` and the service role key, because `/api/orders/create` uses both and created orders on 27 and 28 Nov.
+
+The shop was therefore out of date for about a day, 27 Nov 10:29 IST until the resync on 28 Nov. Fixed by hand, with approval:
+- Backed up all three tables to `../backup-catalogue-2026-11-28/`.
+- Ran `node scripts/syncCatalogueToSupabase.mjs --apply`.
+- Checked the stores against each other afterwards.
+
+**Next check:** make one admin edit in production and confirm the row's `updated_at` moves in `web_products`.
+
+Two things came out of the resync:
+- **Duplicate options:** `catalogueTransform.mjs` now keeps only the first option in a given unit. The unique index `uq_web_product_variants_unit_live` refused Papdi Mix's duplicate "500 g" and failed the first run after the products were written.
+- **Still open:** three ERP links point at old pack sizes (American Chestnut, Alphonso Mango, Black Garlic), and two products exist only in Supabase and are still live.
+
+## Stage 1 as built
+
+- `catalogueRead.mjs` (repo root, no dependencies) replaces `scripts/lib/catalogueSource.mjs` and reads Supabase only, with the anon key. It reads `SUPABASE_URL` or `VITE_SUPABASE_URL`, and `SUPABASE_ANON_KEY` or `VITE_SUPABASE_ANON_KEY`, from `process.env` first and `.env` second. The old helper read only `.env`, so on Vercel the build steps quietly read Firestore.
+- These use it: the live Meta feed (`server.ts` and `api/meta/catalog-feed.ts`) and `scripts/generate-{sitemap,feed,meta,meta-feed}`.
+- The storefront reads products, product pages, home banners and spotlights, category settings, offers and the favicon from Supabase only. The `VITE_CATALOGUE_SOURCE` switch no longer affects reads.
+- Deleted: about 80 throwaway scripts at the repo root, `functions/`, `src/ProductDebugger.tsx` and the unused `cacheManager.fetchProductsPaginated`.
+- Still on Firestore: admin writes (Stage 2); the order copy written at checkout and AdminNotifier (3); HORECA prices and recipes for Firebase users (4); auth and staff profiles in `firebase.ts` (5); Storage uploads (6).
+
+Checked: `tsc --noEmit` is clean. A Vite-only local run loaded the shop from one `web_products` request with no console errors.
+
+Do not run `npm run dev` for a check like this: `server.ts` always starts the order-email poller.
+
+---
+
+# Stage 2: admin writes go straight to Supabase (built 28 Nov 2026, not released)
+
+The dashboard's product and settings writes now go through `POST /api/admin/catalogue-write` (`catalogueWrite.ts`) to Supabase only, and nothing in the website reads Firestore `products` or `settings` any more. Design, security review, test results and release steps are in **STAGE2_ADMIN_WRITES.md**.
+
+After release:
+- **Firestore `products` and `settings` are frozen.**
+- **`scripts/syncCatalogueToSupabase.mjs --apply` refuses to run,** because it would overwrite live edits with stale data.
+
+---
+
+# Stage 3: orders live only in Supabase (built 28 Nov 2026, not released)
+
+Checkout no longer writes a Firestore copy. The admin dashboard lists and changes orders through `POST /api/orders/admin` (`orderAdmin.ts`), and the new-order alert polls the same route. The Firestore email poller is gone from `emailTriggers.ts`, so `npm run dev` no longer emails anybody on its own. Order emails are now sent where an order changes, only when `ORDER_EMAILS=on`. Design, threat model, test results and release steps are in **STAGE3_ORDERS.md**.
+
+Found while building it: a copy of `server.ts` has been running somewhere and emailing customers. The only setter of `confirmationEmailSent` is the poller, and it is set on almost every order up to 22 Nov, yet Vercel never runs it. Find it before release (STAGE3_ORDERS.md, release step 1).
+
+---
+
+# Stage 4: HoReCa rates and saved recipes (built 28 Nov 2026, not released)
+
+HoReCa remembered rates are read and saved through the server (`horecaPrices.ts`) against `web_horeca_prices`; the recipe store no longer falls back to Firestore for staff. Supabase's rates are a 26 Oct snapshot, so `scripts/syncHorecaPricesFromFirestore.ts` must catch up the newer Firestore rates before release. Details in **STAGE4_HORECA_RECIPES.md**.
+
+---
+
+# Stage 6: images to Supabase Storage (built 28 Nov 2026, not released, nothing copied yet)
+
+Dashboard uploads go to the public bucket `web-images` through a staff-only signed upload address (`imageUpload.ts`); Firebase Storage is gone from the code. `scripts/moveImagesToSupabase.ts` copies the 406 existing images (233.5 MB) and rewrites links in web_products, web_settings, web_recipe_chats and the ERP's products table, with an undo map. Details in **STAGE6_IMAGES.md**.
+
+---
+
+# Stage 5: staff sign in to Supabase (built 30 Nov 2026, not released)
+
+Staff and the HoReCa account sign in to Supabase with email + password (logins made by `scripts/staffSetPasswordLinks.ts`), or with a WhatsApp code for a phone that is one staff member's, valid 12 hours. Roles come only from web_users; the client-side `admin@` auto-admin rule, Google sign-in and self sign-up are gone, and the built site no longer contains Firebase. Details, threat model and release steps in **STAGE5_STAFF_SIGNIN.md**. Releasing it needs the owner's go-ahead.
+
+---
+
+# Stage 7: cleanup (Part A built 30 Nov 2026; Part B after release)
+
+Part A removed `firebase-admin`, four finished one-off scripts and the Stage 0 token test, and renamed `src/lib/firebase.ts` to `src/lib/auth.ts`. Part B (bridge routes, the Firebase branch of the sign-in check, the Firestore-reading pre-release scripts, the config files and the `firebase` package) waits until Stages 1–6 have been live a week and the pre-release scripts have run. Checklist in **STAGE7_CLEANUP.md**.

@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { signInWithEmail, signUpWithEmail, sendPasswordReset } from '../lib/firebase';
+// Stage 5: staff sign in to Supabase with email + password (STAGE5_STAFF_SIGNIN.md).
+import { signInStaffWithPassword } from '../lib/otpAuth';
 import { X, Mail, Lock, User as UserIcon, Eye, EyeOff, CheckCircle2, AlertCircle, Loader2, ArrowLeft, Key } from 'lucide-react';
-import { getHumanAuthErrorMessage, notifySignInSuccess, notifySignUpSuccess, notifyAuthError, notifyPasswordResetSuccess } from '../lib/authNotifications';
+import { getHumanAuthErrorMessage, notifySignInSuccess } from '../lib/authNotifications';
 import { motion, AnimatePresence } from 'motion/react';
 import { PhoneOtpForm } from './PhoneOtpForm';
 
@@ -12,7 +13,8 @@ interface AuthModalProps {
 }
 
 export function AuthModal({ isOpen, onClose, defaultMode = 'login' }: AuthModalProps) {
-  const [isLogin, setIsLogin] = useState(defaultMode === 'login');
+  // Staff accounts are never created here, so the form is always sign-in.
+  const [isLogin, setIsLogin] = useState(true);
   const [isForgotMode, setIsForgotMode] = useState(defaultMode === 'forgot');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -23,14 +25,15 @@ export function AuthModal({ isOpen, onClose, defaultMode = 'login' }: AuthModalP
   const [isSuccess, setIsSuccess] = useState(false);
   const [forgotSuccess, setForgotSuccess] = useState(false);
   // Customers sign in by phone + WhatsApp OTP; the email/password form below is
-  // now only for the 3 admin and 1 horeca accounts, none of which has a phone
-  // number on file. Default false, so a customer never sees a password field.
+  // only for staff and the HoReCa account. It signs IN only: their logins are
+  // created by an admin (scripts/staffSetPasswordLinks.ts), never here. Default
+  // false, so a customer never sees a password field.
   const [staffMode, setStaffMode] = useState(false);
 
   // Sync mode if defaultMode changes
   React.useEffect(() => {
     setIsForgotMode(defaultMode === 'forgot');
-    setIsLogin(defaultMode === 'login');
+    setIsLogin(true);
   }, [defaultMode]);
 
   // Reset state on open/close
@@ -66,65 +69,20 @@ export function AuthModal({ isOpen, onClose, defaultMode = 'login' }: AuthModalP
 
     try {
       if (isForgotMode) {
-        if (!cleanEmail) {
-          setError('Please enter your email address.');
-          setLoading(false);
-          return;
-        }
-        await sendPasswordReset(cleanEmail);
+        // No reset email: staff passwords are set from one-time links an admin
+        // generates. Say so, rather than pretend an email is on its way.
         setForgotSuccess(true);
-        notifyPasswordResetSuccess(cleanEmail);
         return;
       }
 
-      if (isLogin) {
-        const userCred = await signInWithEmail(cleanEmail, password);
-        const displayName = userCred.user?.displayName || cleanEmail.split('@')[0];
-        setIsSuccess(true);
-        notifySignInSuccess(displayName, cleanEmail);
-        setTimeout(() => {
-          onClose();
-        }, 800);
-      } else {
-        if (!name.trim()) {
-          setError('Please enter your full name.');
-          setLoading(false);
-          return;
-        }
-        if (password.length < 6) {
-          setError('Password must be at least 6 characters long.');
-          setLoading(false);
-          return;
-        }
-        const userCred = await signUpWithEmail(cleanEmail, password, name.trim());
-        const displayName = name.trim() || userCred.user?.displayName || cleanEmail.split('@')[0];
-        setIsSuccess(true);
-        notifySignUpSuccess(displayName);
-        setTimeout(() => {
-          onClose();
-        }, 800);
-      }
+      const signedIn = await signInStaffWithPassword(cleanEmail, password);
+      setIsSuccess(true);
+      notifySignInSuccess(signedIn.displayName || cleanEmail.split('@')[0], cleanEmail);
+      setTimeout(() => {
+        onClose();
+      }, 800);
     } catch (err: any) {
-      const friendlyMsg = getHumanAuthErrorMessage(err);
-      setError(friendlyMsg);
-      notifyAuthError(err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleGoogleSignIn = async () => {
-    try {
-      setLoading(true);
-      setError(null);
-      const m = await import('../lib/firebase');
-      await m.signIn();
-      notifySignInSuccess('there', '');
-      onClose();
-    } catch (err: any) {
-      const friendlyMsg = getHumanAuthErrorMessage(err);
-      setError(friendlyMsg);
-      notifyAuthError(err);
+      setError(err instanceof Error && err.message ? err.message : getHumanAuthErrorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -217,40 +175,12 @@ export function AuthModal({ isOpen, onClose, defaultMode = 'login' }: AuthModalP
           )}
           <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
             {isForgotMode
-              ? "Enter your email address and we'll send a password reset link to your Gmail inbox."
+              ? "Staff passwords are set from a one-time link that an admin gives you. No email is sent."
               : isLogin
               ? 'Sign in to access your orders, saved items, and local deliveries.'
               : 'Join FreshNLocal to get fresh farm produce delivered to your doorstep.'}
           </p>
         </div>
-
-        {/* Segmented Tab Bar */}
-        {!isForgotMode && (
-          <div className="flex bg-secondary/80 p-1 rounded-xl border border-border/70 mb-5">
-            <button
-              type="button"
-              onClick={() => handleModeToggle(true)}
-              className={`flex-1 py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-                isLogin
-                  ? 'bg-white text-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              onClick={() => handleModeToggle(false)}
-              className={`flex-1 py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-                !isLogin
-                  ? 'bg-white text-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              Sign Up
-            </button>
-          </div>
-        )}
 
         {/* Error Alert Box */}
         {error && (
@@ -269,10 +199,10 @@ export function AuthModal({ isOpen, onClose, defaultMode = 'login' }: AuthModalP
             <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs space-y-2">
               <div className="flex items-center gap-2 font-bold text-sm text-emerald-700">
                 <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-                <span>Reset Link Dispatched!</span>
+                <span>Ask an admin for a new link</span>
               </div>
               <p className="text-[11px] leading-relaxed">
-                A password reset link has been dispatched to <b className="font-mono">{email}</b>. Open your Gmail on this PC, click the link to create your new password, then return here to sign in.
+                Staff passwords are set from a one-time link, not by email. Ask an admin to send you a new set-password link, open it, choose a password, then sign in here.
               </p>
             </div>
 
@@ -390,7 +320,7 @@ export function AuthModal({ isOpen, onClose, defaultMode = 'login' }: AuthModalP
                     <Loader2 className="w-4 h-4 animate-spin" />
                     <span>
                       {isForgotMode
-                        ? 'Sending Reset Link...'
+                        ? 'Please wait...'
                         : isLogin
                         ? 'Signing In...'
                         : 'Creating Account...'}
@@ -399,7 +329,7 @@ export function AuthModal({ isOpen, onClose, defaultMode = 'login' }: AuthModalP
                 ) : (
                   <span>
                     {isForgotMode
-                      ? 'Send Password Reset Email'
+                      ? 'How do I get a new password?'
                       : isLogin
                       ? 'Sign In to Account'
                       : 'Create Account'}
@@ -422,44 +352,6 @@ export function AuthModal({ isOpen, onClose, defaultMode = 'login' }: AuthModalP
               )}
             </form>
 
-            {!isForgotMode && (
-              <>
-                {/* Clean Line Divider */}
-                <div className="relative flex items-center justify-center my-4.5">
-                  <div className="w-full border-t border-border/80" />
-                  <span className="absolute bg-white px-2.5 text-[10px] font-bold uppercase tracking-widest text-muted-foreground">
-                    or
-                  </span>
-                </div>
-
-                {/* Google Sign-in Button */}
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={handleGoogleSignIn}
-                  className="w-full h-11 bg-white hover:bg-secondary/70 border border-border rounded-xl text-xs font-bold text-foreground flex items-center justify-center gap-2.5 transition-colors shadow-2xs cursor-pointer disabled:opacity-50"
-                >
-                  <img
-                    src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg"
-                    alt="Google"
-                    className="w-4 h-4"
-                  />
-                  <span>Continue with Google</span>
-                </button>
-
-                {/* Bottom Toggle */}
-                <div className="text-center text-xs text-muted-foreground mt-4.5">
-                  {isLogin ? "Don't have an account?" : 'Already registered?'}
-                  <button
-                    type="button"
-                    onClick={() => handleModeToggle(!isLogin)}
-                    className="text-primary font-bold hover:underline cursor-pointer ml-1.5"
-                  >
-                    {isLogin ? 'Create one now' : 'Sign in here'}
-                  </button>
-                </div>
-              </>
-            )}
           </>
         )}
 

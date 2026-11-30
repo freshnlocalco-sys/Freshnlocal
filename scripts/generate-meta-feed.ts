@@ -1,31 +1,17 @@
-import { initializeApp } from 'firebase/app';
-import { initializeFirestore, collection, getDocs, doc, getDoc } from 'firebase/firestore';
-import { writeFile, readFile, mkdir } from 'fs/promises';
+import { writeFile, mkdir } from 'fs/promises';
 import { generateMetaFeedXml } from '../src/lib/metaFeedGenerator';
+import { readProducts, readSetting } from '../catalogueRead.mjs';
 
 async function generateMetaFeed() {
   console.log('Generating Meta Business Suite catalog feed...');
   try {
-    const configPath = new URL('../firebase-applet-config.json', import.meta.url);
-    const config = JSON.parse(await readFile(configPath, 'utf8'));
-
-    const app = initializeApp(config);
-    const db = initializeFirestore(app, {
-      experimentalForceLongPolling: true
-    }, config.firestoreDatabaseId || "ai-studio-6ec7829e-2bd5-4dd4-9c99-1e64c572ed67");
-
-    const [productsSnapshot, categoriesConfigSnap] = await Promise.all([
-      getDocs(collection(db, 'products')),
-      getDoc(doc(db, 'settings', 'categoriesConfig')).catch(() => null)
+    // Supabase is the only catalogue source (catalogueRead.mjs). A missing
+    // categoriesConfig row means default mappings, as it did under Firestore.
+    const [products, catData] = await Promise.all([
+      readProducts(),
+      readSetting('categoriesConfig').catch(() => ({} as Record<string, any>)),
     ]);
-
-    const products = productsSnapshot.docs.map(doc => ({
-      id: doc.id,
-      ...doc.data()
-    }));
-
-    const catData = categoriesConfigSnap && categoriesConfigSnap.exists() ? categoriesConfigSnap.data() : {};
-    const customMappings = catData.metaCategoryMapping || {};
+    const customMappings = (catData as Record<string, any>).metaCategoryMapping || {};
 
     const { xml, stats } = generateMetaFeedXml(products as any[], {
       baseUrl: 'https://www.freshnlocal.co',

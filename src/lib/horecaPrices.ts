@@ -1,6 +1,16 @@
-import { db } from './firebase';
-import { collection, query, where, getDocs, doc, setDoc } from 'firebase/firestore';
-import { parseUnitScale } from './horecaUtils';
+/**
+ * HoReCa remembered rates (Stage 4 of removing Firebase,
+ * STAGE4_HORECA_RECIPES.md). They live in Supabase `web_horeca_prices` and are
+ * reached through the server (horecaPrices.ts), because staff and some
+ * customers still sign in with Firebase, which Supabase's row rules cannot see.
+ *
+ * The server hands rates back in the shape the Firestore documents had, so
+ * processHorecaDocs and the lookup in horecaUtils.ts are unchanged.
+ */
+import toast from 'react-hot-toast';
+import { getCallerToken } from './callerToken';
+import { readApiJson } from './apiJson';
+import { rateDocsToLookup as processHorecaDocs } from './horecaUtils';
 
 export interface CustomerHorecaPrice {
   userId: string;
@@ -14,171 +24,61 @@ export interface CustomerHorecaPrice {
   updatedAt: number;
 }
 
-function processHorecaDocs(docs: any[]): Record<string, any> {
-  const map: Record<string, any> = {};
-  docs.forEach(d => {
-    const data = typeof d.data === 'function' ? d.data() : d;
-    if (!data || typeof data.price !== 'number') return;
-    const price = data.price;
-    const unit = data.unit ? String(data.unit).trim() : '';
-    const basePrice = typeof data.basePrice === 'number' && data.basePrice > 0 ? data.basePrice : undefined;
-
-    if (data.productId) {
-      const rawPid = String(data.productId).trim();
-      const lowerPid = rawPid.toLowerCase();
-      map[rawPid] = price;
-      map[lowerPid] = price;
-
-      if (basePrice) {
-        map[`${rawPid}__basePrice`] = basePrice;
-        map[`${lowerPid}__basePrice`] = basePrice;
-      }
-      if (unit) {
-        map[`${rawPid}__unit`] = unit;
-        map[`${lowerPid}__unit`] = unit;
-        map[`${rawPid}-${unit}`] = price;
-        map[`${lowerPid}-${unit.toLowerCase()}`] = price;
-      }
-
-      const basePid = rawPid.split('-')[0];
-      if (basePid) {
-        const lowerBasePid = basePid.toLowerCase();
-        map[basePid] = basePrice || price;
-        map[lowerBasePid] = basePrice || price;
-        if (basePrice) {
-          map[`${basePid}__basePrice`] = basePrice;
-          map[`${lowerBasePid}__basePrice`] = basePrice;
-        }
-        if (unit) {
-          map[`${basePid}__unit`] = unit;
-          map[`${lowerBasePid}__unit`] = unit;
-          map[`${basePid}-${unit}`] = price;
-          map[`${lowerBasePid}-${unit.toLowerCase()}`] = price;
-        }
-      }
-    }
-
-    if (data.productName) {
-      const rawPname = String(data.productName).trim();
-      const lowerPname = rawPname.toLowerCase();
-      map[rawPname] = price;
-      map[lowerPname] = price;
-
-      if (basePrice) {
-        map[`${rawPname}__basePrice`] = basePrice;
-        map[`${lowerPname}__basePrice`] = basePrice;
-      }
-      if (unit) {
-        map[`${rawPname}__unit`] = unit;
-        map[`${lowerPname}__unit`] = unit;
-        map[`${rawPname}-${unit}`] = price;
-        map[`${lowerPname}-${unit.toLowerCase()}`] = price;
-      }
-    }
-  });
-  return map;
-}
 
 /**
- * Retrieves all remembered custom HoReCa prices for a specific customer (by userId or userEmail).
+ * The signed-in customer's own remembered rates. The arguments are kept for
+ * the callers' sake but no longer decide anything: the server answers for
+ * whoever holds the sign-in, and nobody can ask for another customer's rates.
+ *
+ * Throws on failure, so the store keeps the rates it already has rather than
+ * replacing them with nothing.
  */
 export async function getCustomerHorecaPrices(userId: string, userEmail?: string): Promise<Record<string, any>> {
   if (!userId && !userEmail) return {};
-  try {
-    const promises: Promise<any>[] = [];
-
-    if (userId) {
-      const q1 = query(collection(db, 'horecaPrices'), where('userId', '==', userId));
-      promises.push(getDocs(q1));
-    }
-
-    if (userEmail) {
-      const cleanEmail = userEmail.toLowerCase().trim();
-      const q2 = query(collection(db, 'horecaPrices'), where('userEmail', '==', cleanEmail));
-      promises.push(getDocs(q2));
-    }
-
-    const snapshots = await Promise.all(promises);
-    const allDocs: any[] = [];
-    snapshots.forEach(snap => {
-      snap.forEach((d: any) => allDocs.push(d.data()));
-    });
-
-    return processHorecaDocs(allDocs);
-  } catch (err) {
-    console.error('Error fetching customer HoReCa prices:', err);
-    return {};
-  }
+  const { token } = await getCallerToken();
+  if (!token) return {};
+  const res = await fetch('/api/account/horeca-prices', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ idToken: token }),
+  });
+  const result = await readApiJson<{ rates?: any[] }>(res);
+  if (!result.ok) throw new Error(result.reason || 'Could not load HoReCa rates.');
+  return processHorecaDocs(result.data?.rates ?? []);
 }
 
 /**
- * Saves or updates a remembered custom HoReCa price for a specific customer.
- * Supports auto-calculating base price per standard unit (e.g. 1 Kg or 1 Ltr) so sub-units scale accurately.
+ * Staff remember a rate for a customer (admin dashboard). The server works out
+ * the base rate and keeps one live row per customer, product and pack size.
+ *
+ * Never throws: the order change that prompted it has already been saved, and
+ * a missed rate is not a reason to report that change as failed. It does say
+ * so, because a rate that silently did not stick is a wrong price next time.
  */
 export async function saveCustomerHorecaPrice(
-  userId: string, 
-  productId: string, 
-  price: number, 
+  userId: string,
+  productId: string,
+  price: number,
   productName?: string,
   userEmail?: string,
   unit?: string
 ): Promise<void> {
-  if (!userId && !userEmail) return;
-  if (!productId && !productName) return;
-
-  const cleanEmail = userEmail ? userEmail.toLowerCase().trim() : '';
-  const cleanName = productName ? productName.toLowerCase().trim() : '';
-  const cleanPid = productId ? productId.toLowerCase().trim() : '';
-  const baseProductId = cleanPid ? cleanPid.split('-')[0] : '';
-  const cleanUnit = unit ? String(unit).trim() : '';
-
-  // Calculate base price per standard unit (e.g. 1000g / 1 Kg or 1000ml / 1 Ltr)
-  let calculatedBasePrice: number | undefined = undefined;
-  if (cleanUnit) {
-    const scale = parseUnitScale(cleanUnit);
-    if (scale > 0) {
-      calculatedBasePrice = Number((price / scale).toFixed(2));
-    }
-  }
-
-  const docPayload: Record<string, any> = {
-    userId: userId || '',
-    userEmail: cleanEmail,
-    productId: cleanPid,
-    productName: productName || '',
-    price: Number(price),
-    unit: cleanUnit,
-    basePrice: calculatedBasePrice || Number(price),
-    baseUnit: 'Kg',
-    updatedAt: Date.now()
-  };
-
+  // Firestore also kept rates by email for orders with no account. Every
+  // order has an account now (web_orders.user_id is required), so there is
+  // nothing to file a rate against without one.
+  if (!userId || !productId) return;
   try {
-    const keyPrefix = userId || cleanEmail;
-    
-    if (cleanPid) {
-      await setDoc(doc(db, 'horecaPrices', `${keyPrefix}_${cleanPid}`), docPayload, { merge: true });
-      if (baseProductId && baseProductId !== cleanPid) {
-        await setDoc(doc(db, 'horecaPrices', `${keyPrefix}_${baseProductId}`), { ...docPayload, productId: baseProductId }, { merge: true });
-      }
-    }
-
-    if (cleanName) {
-      await setDoc(doc(db, 'horecaPrices', `${keyPrefix}_${cleanName}`), docPayload, { merge: true });
-    }
-
-    if (cleanEmail) {
-      if (cleanPid) {
-        await setDoc(doc(db, 'horecaPrices', `${cleanEmail}_${cleanPid}`), docPayload, { merge: true });
-      }
-      if (cleanName) {
-        await setDoc(doc(db, 'horecaPrices', `${cleanEmail}_${cleanName}`), docPayload, { merge: true });
-      }
-    }
+    const { token, reason } = await getCallerToken();
+    if (!token) throw new Error(reason || 'not signed in');
+    const res = await fetch('/api/admin/horeca-price', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken: token, customerId: userId, productId, price: Number(price), ...(unit ? { unit } : {}) }),
+    });
+    const result = await readApiJson<{ ok?: boolean }>(res);
+    if (!result.ok) throw new Error(result.reason || 'the server refused it');
   } catch (err) {
-    console.error('Error saving customer HoReCa price:', err);
+    console.error(`[HORECA RATE] ${productName || productId} was not remembered:`, err);
+    toast.error(`The customer's rate for ${productName || 'this item'} was not remembered. Change the price again to retry.`, { duration: 8000 });
   }
 }
-
-
-

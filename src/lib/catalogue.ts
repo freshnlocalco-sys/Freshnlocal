@@ -56,6 +56,8 @@ interface VariantRow {
   original_price: number | null;
   horeca_price: number | null;
   horeca_unit: string | null;
+  horeca_quantity_value: number | null;
+  horeca_quantity_unit: string | null;
   position: number | null;
   is_primary: boolean | null;
 }
@@ -70,7 +72,8 @@ const PRODUCT_COLUMNS = `
   has_own_variants, item_code, is_deactivated, created_at, updated_at,
   web_product_variants (
     sku, unit, quantity_value, quantity_unit, pack_size,
-    price, original_price, horeca_price, horeca_unit, position, is_primary
+    price, original_price, horeca_price, horeca_unit,
+    horeca_quantity_value, horeca_quantity_unit, position, is_primary
   )
 `.replace(/\s+/g, '');
 
@@ -97,6 +100,10 @@ const toVariant = (v: VariantRow): ProductVariant => ({
   originalPrice: optionalNumber(v.original_price),
   horecaPrice: optionalNumber(v.horeca_price),
   horecaUnit: v.horeca_unit ?? undefined,
+  // Not shown to shoppers, but carried so the admin dashboard, which edits
+  // products from this same list, never writes them back as empty.
+  horecaQuantityValue: optionalNumber(v.horeca_quantity_value),
+  horecaQuantityUnit: v.horeca_quantity_unit ?? undefined,
 });
 
 function toProduct(row: ProductRow): Product {
@@ -137,6 +144,10 @@ function toProduct(row: ProductRow): Product {
     horecaUnit: row.horeca_unit ?? undefined,
     imageUrl: row.image_url ?? '',
     category: row.category ?? '',
+    // The juice page groups by this; without it, juices added after the
+    // hard-coded list fall back to "cold-pressed".
+    subCategory: row.sub_category ?? undefined,
+    thumbnailUrl: row.thumbnail_url ?? undefined,
     description: row.description ?? '',
     metaDescription: row.meta_description ?? undefined,
     unit: row.unit ?? undefined,

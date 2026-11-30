@@ -1,14 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { fetchMyOrders } from '../lib/orderHistory';
-import { READ_ORDERS_FROM_SUPABASE } from '../lib/orderSource';
-import { useAuth, db, handleFirestoreError, OperationType, signOut, isQuotaError, deleteUserAddress, setDefaultUserAddress, deleteUserLegacyAddress, updateUserDisplayName, sendPasswordReset } from '../lib/firebase';
+import { useAuth, signOut, isQuotaError, deleteUserAddress, setDefaultUserAddress, deleteUserLegacyAddress, updateUserDisplayName, sendPasswordReset } from '../lib/auth';
 import { notifySignOutSuccess, notifyPasswordResetSuccess, getHumanAuthErrorMessage } from '../lib/authNotifications';
-import { currentOwner } from '../lib/authSession';
 import { listSavedRecipes, deleteSavedRecipe } from '../lib/recipeStore';
-import { collection, query, where, getDocs, orderBy, deleteDoc, doc, getDoc } from 'firebase/firestore';
+import { fetchProductById } from '../lib/catalogue';
 import { Package, ShieldAlert, Award, ChevronRight, ShoppingBag, Calendar, Activity, Key, LogOut, Heart, Trash2, ChefHat, Building2, RotateCcw, Pencil, Check, X, User, Lock, Mail, ArrowRight, ShieldCheck, Loader2 } from 'lucide-react';
 import { useNavigate, Link, useLocation } from 'react-router-dom';
-import { trackFirestoreRead } from '../lib/cacheManager';
 import { SEO } from '../components/SEO';
 import { useCart } from '../store/useCart';
 import toast from 'react-hot-toast';
@@ -51,8 +48,8 @@ export function Profile() {
       setResetSentSuccess(true);
       notifyPasswordResetSuccess(emailToUse);
     } catch (err: any) {
-      const msg = getHumanAuthErrorMessage(err);
-      toast.error(msg);
+      // Since Stage 5 this says to ask an admin for a set-password link.
+      toast.error(err instanceof Error && err.message ? err.message : getHumanAuthErrorMessage(err));
     } finally {
       setIsSendingReset(false);
     }
@@ -98,12 +95,12 @@ export function Profile() {
 
         if (product.id) {
           try {
-            const docRef = doc(db, 'products', product.id);
-            const docSnap = await getDoc(docRef);
-            if (docSnap.exists()) {
-              const data = docSnap.data();
-              if (data.inStock !== false) {
-                addItem({ id: product.id, ...data } as any, qty);
+            // The live product from Supabase, so the cart gets today's price.
+            // Firestore is frozen since Stage 2 and would add a stale one.
+            const data = await fetchProductById(String(product.id));
+            if (data) {
+              if (data.inStock !== false && !data.isDeactivated) {
+                addItem(data, qty);
                 itemsAdded++;
                 continue;
               }
@@ -163,21 +160,12 @@ export function Profile() {
     async function fetchData() {
       if (!user) return;
       try {
-        if (READ_ORDERS_FROM_SUPABASE) {
-          // Orders live in Supabase now; the server hands them back in the old
-          // shape, newest first. A failure here must not take the rest of the
-          // profile down with it -- saved recipes and addresses still load.
-          const mine = await fetchMyOrders();
-          if (mine.ok) setOrders(mine.orders ?? []);
-          else console.error('[ORDERS] could not load this customer\'s orders:', mine.reason);
-        } else {
-          const qOrders = query(collection(db, 'orders'), where('userId', '==', user.uid));
-          const snapOrders = await getDocs(qOrders);
-          trackFirestoreRead('orders', snapOrders.size);
-          const orderList = snapOrders.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-          orderList.sort((a: any, b: any) => b.createdAt - a.createdAt);
-          setOrders(orderList);
-        }
+        // Orders live in Supabase; the server hands them back in the old
+        // shape, newest first. A failure here must not take the rest of the
+        // profile down with it -- saved recipes and addresses still load.
+        const mine = await fetchMyOrders();
+        if (mine.ok) setOrders(mine.orders ?? []);
+        else console.error('[ORDERS] could not load this customer\'s orders:', mine.reason);
 
         // Supabase for customers, Firestore for staff -- recipeStore decides,
         // and hands back the same shape either way.
@@ -579,7 +567,9 @@ export function Profile() {
                 them a reset link and render the sentence as "...reset link to ."
                 with an empty bold tag where the address should be, behind a
                 button that was permanently disabled. */}
-            {currentOwner() === 'supabase' ? (
+            {/* Stage 5: everyone signs in with Supabase now, so the role decides
+                which card applies, not the sign-in provider. */}
+            {user?.role === 'customer' ? (
             <div className="bg-background p-3.5 rounded-xl border border-border space-y-2 text-left">
               <div className="flex items-center justify-between">
                 <span className="flex items-center gap-2 font-bold text-xs uppercase text-foreground">
@@ -605,26 +595,10 @@ export function Profile() {
                 </span>
               </div>
               <p className="text-[10px] text-muted-foreground leading-relaxed normal-case">
-                Need to reset or change your password? Click below to send a secure password reset link to <b className="text-foreground">{user?.email}</b>.
+                You sign in with <b className="text-foreground">{user?.email}</b> and your password
+                {user?.phone ? ', or with a WhatsApp code to your number on file' : ''}.
+                To set a new password, ask an admin for a one-time set-password link.
               </p>
-              <button
-                type="button"
-                onClick={() => handleSendResetEmail(undefined, user?.email)}
-                disabled={isSendingReset || !user?.email}
-                className="w-full py-2 px-3 bg-secondary hover:bg-secondary/80 border border-border hover:border-primary/40 rounded-lg text-xs font-bold text-foreground transition-all flex items-center justify-center gap-2 cursor-pointer shadow-2xs disabled:opacity-50"
-              >
-                {isSendingReset ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Sending Reset Link...</span>
-                  </>
-                ) : (
-                  <>
-                    <Mail className="w-3.5 h-3.5 text-primary" />
-                    <span>Send Password Reset Email</span>
-                  </>
-                )}
-              </button>
             </div>
             )}
 

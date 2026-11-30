@@ -2,8 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ShoppingBag, Heart, Plus, Minus, Building2, RotateCcw } from 'lucide-react';
 import { useCart, Product } from '../store/useCart';
-import { useAuth } from '../lib/firebase';
+import { useAuth } from '../lib/auth';
 import { getCategoryImage } from '../lib/constants';
+import { NoImage } from './NoImage';
 import { useSettings } from '../store/useSettings';
 import { useWishlist } from '../store/useWishlist';
 import { useRecentlyViewed } from '../store/useRecentlyViewed';
@@ -109,13 +110,15 @@ export const ProductCard = React.memo(function ProductCard({ product, onAddToCar
   const rawProductImgSrc = product.imageUrl || catImage || undefined;
   const productImgSrc = optimizeProductImageUrl(rawProductImgSrc, 400);
 
-  const [imageLoaded, setImageLoaded] = useState(() => Boolean(productImgSrc && loadedProductImages.has(productImgSrc)));
+  // No address at all means nothing will ever load: treat it as loaded, so the
+  // shimmer stops and the placeholder shows.
+  const [imageLoaded, setImageLoaded] = useState(() => !productImgSrc || loadedProductImages.has(productImgSrc));
   const [imgSrc, setImgSrc] = useState(productImgSrc);
 
   useEffect(() => {
     const nextSrc = optimizeProductImageUrl(rawProductImgSrc, 400);
     setImgSrc(nextSrc);
-    if (nextSrc && loadedProductImages.has(nextSrc)) {
+    if (!nextSrc || loadedProductImages.has(nextSrc)) {
       setImageLoaded(true);
     }
   }, [rawProductImgSrc]);
@@ -133,6 +136,9 @@ export const ProductCard = React.memo(function ProductCard({ product, onAddToCar
           <div className="absolute inset-0 bg-secondary/20 animate-pulse" />
         )}
         <Link to={`/product/${product.id}`} onClick={() => addProduct(product)} className="block w-full h-full relative">
+          {!imgSrc ? (
+            <NoImage name={product.name} className="absolute inset-0 w-full h-full" />
+          ) : (
           <img 
             src={imgSrc} 
             alt={product.name}
@@ -153,6 +159,7 @@ export const ProductCard = React.memo(function ProductCard({ product, onAddToCar
             className={`absolute inset-0 w-full h-full object-contain object-center transition-all duration-300 ${!imageLoaded ? 'opacity-0' : (product.inStock === false ? 'grayscale opacity-75' : 'opacity-100')}`}
             referrerPolicy="no-referrer"
           />
+          )}
           {product.inStock === false && (
             <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
               <span className="bg-white/85 dark:bg-black/70 backdrop-blur-md text-neutral-900 dark:text-neutral-100 border-none text-[10px] sm:text-[11px] font-black uppercase tracking-wider px-3.5 py-1.5 rounded-full shadow-[0_4px_16px_rgba(0,0,0,0.12)] select-none">

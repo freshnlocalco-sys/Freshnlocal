@@ -1,9 +1,7 @@
 import { create } from 'zustand';
-import { doc, getDoc } from 'firebase/firestore';
-import { setDocMirrored } from '../lib/mirrorToSupabase';
-import { db, isQuotaError, handleFirestoreError, OperationType } from '../lib/firebase';
-import { cacheManager, trackFirestoreRead, trackSupabaseRead } from '../lib/cacheManager';
-import { usingSupabaseCatalogue } from '../lib/supabase';
+import { writeSetting } from '../lib/catalogueWrite';
+import { isQuotaError, handleFirestoreError, OperationType } from '../lib/auth';
+import { cacheManager, trackSupabaseRead } from '../lib/cacheManager';
 import { fetchWebSetting } from '../lib/webSettings';
 import toast from 'react-hot-toast';
 
@@ -302,17 +300,8 @@ export const useOffers = create<OffersState>((set, get) => ({
 
     await cacheManager.fetchDeduplicated('free_gift_offer_fetch', async () => {
       try {
-        let data: Record<string, any> | null;
-
-        if (usingSupabaseCatalogue()) {
-          data = await fetchWebSetting('promotions');
-          trackSupabaseRead('web_settings', data ? 1 : 0);
-        } else {
-          const docRef = doc(db, 'settings', 'promotions');
-          const docSnap = await getDoc(docRef);
-          trackFirestoreRead('settings', 1);
-          data = docSnap.exists() ? docSnap.data() : null;
-        }
+        const data: Record<string, any> | null = await fetchWebSetting('promotions');
+        trackSupabaseRead('web_settings', data ? 1 : 0);
 
         let finalOffer = DEFAULT_FREE_GIFT_OFFER;
         if (data) {
@@ -377,8 +366,7 @@ export const useOffers = create<OffersState>((set, get) => ({
         updatedAt: Date.now(),
       };
 
-      const docRef = doc(db, 'settings', 'promotions');
-      await setDocMirrored(docRef, nextOffer, { merge: true });
+      await writeSetting('promotions', nextOffer as unknown as Record<string, unknown>);
 
       cacheManager.set('freeGiftOffer', nextOffer);
       set({ offer: nextOffer });

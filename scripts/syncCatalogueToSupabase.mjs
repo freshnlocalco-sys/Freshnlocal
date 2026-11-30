@@ -28,6 +28,20 @@ import {
 
 const APPLY = process.argv.includes('--apply');
 
+// RETIRED FOR WRITING since Stage 2 (STAGE2_ADMIN_WRITES.md). Admin edits now
+// go straight to Supabase and Firestore `products`/`settings` are frozen, so
+// copying Firestore over Supabase would silently undo every edit made since.
+// The dry run still works as a drift report. Writing needs an explicit,
+// deliberate override, for a rollback that has been thought through.
+if (APPLY && !process.argv.includes('--i-know-firestore-is-frozen')) {
+  console.error(
+    '\nRefusing to --apply: since Stage 2, Supabase is the catalogue and Firestore is a frozen copy.\n' +
+    'Applying would overwrite live edits with stale Firestore data.\n' +
+    'Run without --apply for a drift report. See STAGE2_ADMIN_WRITES.md before overriding.'
+  );
+  process.exit(1);
+}
+
 // --- env --------------------------------------------------------------------
 const env = {};
 for (const line of (await readFile('.env', 'utf8')).split('\n')) {

@@ -1,15 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { fetchMyOrders } from '../lib/orderHistory';
-import { READ_ORDERS_FROM_SUPABASE } from '../lib/orderSource';
 import { Helmet } from 'react-helmet-async';
 import { motion, AnimatePresence } from 'motion/react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, Leaf, Truck, ShieldCheck, Sparkles, TrendingUp, Zap, HelpCircle, ChevronLeft, ChevronRight, Snowflake, Building2, Recycle, PackageCheck, Bike, HeartHandshake, HeartPulse, Search, Bot, RotateCcw, Clock, Trash2 } from 'lucide-react';
-import { db, isQuotaError, useAuth } from '../lib/firebase';
-import { doc, getDoc, collection, query, where, getDocs } from 'firebase/firestore';
+import { useAuth } from '../lib/auth';
 import { useSettings } from '../store/useSettings';
-import { cacheManager, trackFirestoreRead, trackSupabaseRead } from '../lib/cacheManager';
-import { usingSupabaseCatalogue } from '../lib/supabase';
+import { cacheManager, trackSupabaseRead } from '../lib/cacheManager';
 import { fetchWebSetting } from '../lib/webSettings';
 import { getCategoryImage } from '../lib/constants';
 import { useProducts } from '../store/useProducts';
@@ -373,6 +370,9 @@ function HeroImage({ src, alt }: { src: string, alt: string }) {
     }
   }, [src]);
 
+  // A banner saved without an image: draw nothing rather than <img src="">.
+  if (!src) return null;
+
   return (
     <div className="w-full h-full relative">
       {!imageLoaded && <div className="absolute inset-0 bg-secondary/20 animate-pulse" />}
@@ -492,24 +492,13 @@ export function Home() {
         // Orders live in Supabase now. Either source yields the same shape --
         // plain order objects with `items` and `createdAt` in milliseconds --
         // so the reorder logic below is untouched.
-        let orderDocs: any[];
-        if (READ_ORDERS_FROM_SUPABASE) {
-          const mine = await fetchMyOrders();
-          if (!mine.ok) {
-            console.error('[REORDER] could not load past orders:', mine.reason);
-            setReorderProducts([]);
-            return;
-          }
-          orderDocs = mine.orders ?? [];
-        } else {
-          const q = query(
-            collection(db, 'orders'),
-            where('userId', '==', user.uid)
-          );
-          const querySnap = await getDocs(q);
-          trackFirestoreRead('orders', querySnap.docs.length || 1);
-          orderDocs = querySnap.docs.map(d => d.data());
+        const mine = await fetchMyOrders();
+        if (!mine.ok) {
+          console.error('[REORDER] could not load past orders:', mine.reason);
+          setReorderProducts([]);
+          return;
         }
+        const orderDocs: any[] = mine.orders ?? [];
 
         if (orderDocs.length === 0) {
           setReorderProducts([]);
@@ -572,17 +561,8 @@ export function Home() {
 
       await cacheManager.fetchDeduplicated('hero_banners_fetch', async () => {
         try {
-          let data: Record<string, any> | null;
-
-          if (usingSupabaseCatalogue()) {
-            data = await fetchWebSetting('heroBanners');
-            trackSupabaseRead('web_settings', data ? 1 : 0);
-          } else {
-            const docRef = doc(db, 'settings', 'heroBanners');
-            const docSnap = await getDoc(docRef);
-            trackFirestoreRead('settings', 1);
-            data = docSnap.exists() ? docSnap.data() : null;
-          }
+          const data: Record<string, any> | null = await fetchWebSetting('heroBanners');
+          trackSupabaseRead('web_settings', data ? 1 : 0);
 
           if (data && data.banners) {
             const banners = data.banners;
@@ -663,17 +643,8 @@ export function Home() {
 
       await cacheManager.fetchDeduplicated('spotlights_fetch', async () => {
         try {
-          let overridesData: Record<string, any> | null;
-
-          if (usingSupabaseCatalogue()) {
-            overridesData = await fetchWebSetting('spotlights');
-            trackSupabaseRead('web_settings', overridesData ? 1 : 0);
-          } else {
-            const docRef = doc(db, 'settings', 'spotlights');
-            const docSnap = await getDoc(docRef);
-            trackFirestoreRead('settings', 1);
-            overridesData = docSnap.exists() ? docSnap.data() : null;
-          }
+          const overridesData: Record<string, any> | null = await fetchWebSetting('spotlights');
+          trackSupabaseRead('web_settings', overridesData ? 1 : 0);
 
           if (overridesData) {
             const overrides = overridesData;

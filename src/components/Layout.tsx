@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Link, Outlet, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { ShoppingBag, User, LogIn, Menu, LogOut, ShieldCheck, X, Sparkles, Navigation, MapPin, Phone, Mail, Heart, ChefHat, Search, Building2 } from 'lucide-react';
-import { useAuth, signOut } from '../lib/firebase';
+import { useAuth, signOut } from '../lib/auth';
 import { useCart } from '../store/useCart';
 import { useSettings } from '../store/useSettings';
 import { useOffers } from '../store/useOffers';

@@ -1,14 +1,18 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { formatRupees, sumRupees, toPaise } from '../lib/money';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { useAuth, auth, db, handleFirestoreError, OperationType, isQuotaError, storage, fallbackStorage, AppUser } from '../lib/firebase';
-import { collection, query, getDocs, doc, updateDoc, addDoc, deleteDoc, writeBatch, setDoc, getDoc, limit, orderBy, increment } from 'firebase/firestore';
-import { setDocMirrored, updateDocMirrored, deleteDocMirrored, mirrorProductIds } from '../lib/mirrorToSupabase';
-import { fetchAllReviews, awardOrderPoints } from '../lib/reviews';
-import { ref, uploadString, uploadBytes, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
+import { useAuth, handleFirestoreError, OperationType, isQuotaError, AppUser } from '../lib/auth';
+import { listCustomers, setUserRole } from '../lib/account';
+// Stage 2: every catalogue write goes through the server, straight to Supabase.
+import { upsertProducts, patchProducts, patchProduct, deleteProducts, writeSetting, newClientProductId } from '../lib/catalogueWrite';
+import { fetchCatalogue } from '../lib/catalogue';
+import { fetchWebSetting } from '../lib/webSettings';
+import { fetchAllReviews, awardOrderPoints, deleteReview as deleteReviewOnServer } from '../lib/reviews';
+import { uploadImage, type ImageFolder } from '../lib/imageUpload';
 import { Package, Users, ShoppingBag, Plus, Minus, Trash2, Upload, Download, FileSpreadsheet, Sparkles, Sliders, Check, FileText, Edit2, ChevronDown, ChevronUp, Filter, Calendar, TrendingUp, X, Star, Globe, GripVertical, Search, Calculator, Mail, Gift, Printer, Hash, PowerOff, RotateCcw, Ban, EyeOff, CheckCircle2, AlertCircle, Eye, Tag } from 'lucide-react';
 import { Product } from '../store/useCart';
 import { saveCustomerHorecaPrice } from '../lib/horecaPrices';
-import { syncOrderChange } from '../lib/syncOrderChange';
+import { listOrders, setOrderStatus, setOrderLines, sendRatesEmail, deleteOrder, type AdminOrder } from '../lib/orderAdmin';
 import { parseUnitScale, getBaseUnit } from '../lib/horecaUtils';
 import { useSettings } from '../store/useSettings';
 import { BrandingSettings } from '../components/BrandingSettings';
@@ -191,7 +195,7 @@ export function AdminDashboard() {
     }
   }, [location.pathname, user?.role, navigate]);
   
-  const [diagError, setDiagError] = useState<any | null>(null);
+  const [staffSigningIn, setStaffSigningIn] = useState(false);
   const [orders, setOrders] = useState<any[]>([]);
   const [customers, setCustomers] = useState<AppUser[]>([]);
   const [loadingCustomers, setLoadingCustomers] = useState(false);
@@ -224,42 +228,25 @@ export function AdminDashboard() {
     };
   }, [products.length]);
 
+  // Stage 5: the customer list and roles come from Supabase web_users, through
+  // the staff-only server routes (accountServer.ts). This used to read
+  // Firestore `users`, and promoted a fixed list of emails -- and any email
+  // starting "admin@" -- to admin as a side effect of opening the list.
   const fetchCustomers = async () => {
     setLoadingCustomers(true);
     try {
-      const q = query(collection(db, 'users'));
-      const snapshot = await getDocs(q);
-      import('../lib/cacheManager').then(m => m.trackFirestoreRead('users', snapshot.docs.length)).catch(() => {});
-      const adminEmails = ['freshnlocalco@gmail.com', 'mohitswami855@gmail.com', 'freshnlocal2@gmail.com'];
-      
-      let usersData = snapshot.docs.map(docSnap => {
-        const data = docSnap.data();
-        const email = (data.email || '').toLowerCase().trim();
-        const isSuperAdmin = adminEmails.includes(email) || email.startsWith('admin@');
-        const role = isSuperAdmin ? 'admin' : (data.role || 'customer');
-        
-        if (isSuperAdmin && data.role !== 'admin') {
-          updateDoc(doc(db, 'users', docSnap.id), { role: 'admin' }).catch(() => {});
-        }
-        
-        return { uid: docSnap.id, ...data, role } as AppUser;
-      });
-      
-      const roleOrder = { admin: 0, horeca: 1, customer: 2 };
+      const usersData = await listCustomers();
+      const roleOrder = { admin: 0, horeca_admin: 0, horeca: 1, customer: 2 };
       usersData.sort((a, b) => {
         const roleA = roleOrder[a.role as keyof typeof roleOrder] ?? 2;
         const roleB = roleOrder[b.role as keyof typeof roleOrder] ?? 2;
         if (roleA !== roleB) return roleA - roleB;
-        
-        const timeA = a.createdAt || 0;
-        const timeB = b.createdAt || 0;
-        return timeB - timeA; // newest first
+        return (b.createdAt || 0) - (a.createdAt || 0); // newest first
       });
-      
       setCustomers(usersData);
     } catch (error) {
       console.error('Error fetching customers:', error);
-      toast.error('Failed to load customers');
+      toast.error(error instanceof Error ? error.message : 'Failed to load customers');
     } finally {
       setLoadingCustomers(false);
     }
@@ -271,14 +258,19 @@ export function AdminDashboard() {
     }
   }, [activeTab]);
 
+  // Admins only (the server enforces it; the buttons are hidden for others).
+  // Making someone an admin hands them the whole dashboard, so it asks first.
   const handleSetRole = async (customerUser: AppUser, newRole: 'customer' | 'horeca' | 'admin') => {
+    if (newRole === 'admin' && !window.confirm(
+      `Make ${customerUser.displayName || customerUser.email || 'this account'} an ADMIN?\n\nThey will be able to change products, prices, orders, customers and roles.`
+    )) return;
     try {
-      await updateDoc(doc(db, 'users', customerUser.uid), { role: newRole });
-      setCustomers(customers.map(c => c.uid === customerUser.uid ? { ...c, role: newRole } : c));
-      toast.success(`User role updated to ${newRole.toUpperCase()}`);
+      const saved = await setUserRole(customerUser.uid, newRole);
+      setCustomers(prev => prev.map(c => c.uid === customerUser.uid ? { ...c, role: saved.role } : c));
+      toast.success(`User role updated to ${saved.role.toUpperCase()}`);
     } catch (error) {
       console.error('Error updating role:', error);
-      toast.error('Failed to update role');
+      toast.error(error instanceof Error ? error.message : 'Failed to update role');
     }
   };
 
@@ -557,6 +549,9 @@ export function AdminDashboard() {
   };
 
   const [reviews, setReviews] = useState<any[]>([]);
+  // The review waiting on the delete confirmation, and whether the delete is in flight.
+  const [reviewToDelete, setReviewToDelete] = useState<any | null>(null);
+  const [deletingReview, setDeletingReview] = useState(false);
   const [loading, setLoading] = useState(true);
   const [isUploading, setIsUploading] = useState(false);
   const uploadedUrlsCache = useRef<Record<string, string>>({});
@@ -665,11 +660,11 @@ export function AdminDashboard() {
     const fixOrphanedProducts = async () => {
       if (!user || user.role !== 'admin' || products.length === 0) return;
       
-      let count = 0;
+      const categoryFixes: Array<{ id: string; fields: { category: string } }> = [];
       for (const p of products) {
         const cat = p.category?.toLowerCase().trim();
         let newCat = null;
-        
+
         if (cat === 'exotic vegetables' || cat === 'exotic vegetable' || cat === 'imported / super exotic vegetables') {
            newCat = 'exotic vegetable';
         } else if (cat === 'imported vegetables' || cat === 'imported vegetable') {
@@ -677,10 +672,16 @@ export function AdminDashboard() {
         }
 
         if (newCat && p.category !== newCat) {
-          try {
-            await updateDocMirrored(doc(db, 'products', p.id), { category: newCat });
-            count++;
-          } catch (e) {}
+          categoryFixes.push({ id: p.id, fields: { category: newCat } });
+        }
+      }
+
+      let count = 0;
+      if (categoryFixes.length > 0) {
+        try {
+          count = (await patchProducts(categoryFixes)).written?.length ?? 0;
+        } catch (e) {
+          console.error('[ADMIN] category name clean-up failed:', e);
         }
       }
 
@@ -725,28 +726,6 @@ export function AdminDashboard() {
     fixOrphanedProducts();
   }, [products.length, user]);
 
-  useEffect(() => {
-    // 4. Audit and Log Firebase Storage initialization at runtime
-    try {
-      const appName = storage?.app?.name || "NONE/Unknown";
-      const projectIdVal = storage?.app?.options?.projectId || "NONE/Unknown";
-      const bucketName = storage?.app?.options?.storageBucket || "NONE/Unknown";
-      const storageExists = typeof storage !== 'undefined' && storage !== null;
-      
-      console.log(`[Storage Audit] Runtime Configuration Debug Check:
-- Firebase App Name: ${appName}
-- Project ID (projectId): ${projectIdVal}
-- Storage Bucket (storageBucket): gs://${bucketName}
-- Storage Instance initialized: ${storageExists}`);
-
-      if (!storageExists) {
-        console.error('[Storage Audit] FAIL: Firebase Storage is null or undefined!');
-      }
-    } catch (err: any) {
-      console.error('[Storage Audit] FAIL: Exception during storage diagnostics check:', err);
-    }
-  }, [storage]);
-
   const dataURLtoBlob = (dataurl: string): Blob => {
     try {
       const arr = dataurl.split(',');
@@ -779,8 +758,9 @@ export function AdminDashboard() {
 
     try {
       toast.loading('Scanning catalog for products needing descriptions...', { id: 'ai-desc-generation' });
-      const productsSnap = await getDocs(collection(db, 'products'));
-      const allDocs = productsSnap.docs;
+      // Every product from Supabase, deactivated ones included. Wrapped in the
+      // { id, data() } shape these maintenance tools were written against.
+      const allDocs = (await fetchCatalogue()).map(p => ({ id: p.id, data: () => p as Record<string, any> }));
 
       const targetCategories = [
         'in season fruuts',
@@ -864,11 +844,9 @@ export function AdminDashboard() {
               throw new Error("Invalid output received from Gemini API.");
             }
 
-            // Update in Firestore!
-            await updateDocMirrored(doc(db, 'products', docSnap.id), {
+            await patchProduct(docSnap.id, {
               description: result.description,
               metaDescription: result.metaDescription,
-              updatedAt: Date.now()
             });
 
             localGenerated++;
@@ -978,8 +956,9 @@ export function AdminDashboard() {
 
     try {
       toast.loading('Scanning products for base64 images...', { id: 'image-migration' });
-      const productsSnap = await getDocs(collection(db, 'products'));
-      const allDocs = productsSnap.docs;
+      // Every product from Supabase, deactivated ones included. Wrapped in the
+      // { id, data() } shape these maintenance tools were written against.
+      const allDocs = (await fetchCatalogue()).map(p => ({ id: p.id, data: () => p as Record<string, any> }));
       
       const docsToMigrate = allDocs.filter(d => {
         const data = d.data();
@@ -1017,26 +996,9 @@ export function AdminDashboard() {
           
           try {
             const blobToUpload = dataURLtoBlob(base64Img);
-            const originalPath = `products/${productId}/original`;
-            let mainUrl = '';
+            const mainUrl = await uploadImage(blobToUpload, 'products', { fileName: `${productId}-original` });
 
-            try {
-              // Try primary storage bucket
-              const storageRef = ref(storage, originalPath);
-              await uploadBytesResumable(storageRef, blobToUpload);
-              mainUrl = await getDownloadURL(storageRef);
-            } catch (primaryStorageErr) {
-              console.warn(`[Migration] Primary storage upload failed for product ${productId}. Retrying with fallback storage bucket...`, primaryStorageErr);
-              // Retry using fallback storage bucket
-              const storageRef = ref(fallbackStorage, originalPath);
-              await uploadBytesResumable(storageRef, blobToUpload);
-              mainUrl = await getDownloadURL(storageRef);
-            }
-
-            await updateDocMirrored(doc(db, 'products', productId), {
-              imageUrl: mainUrl,
-              updatedAt: Date.now()
-            });
+            await patchProduct(productId, { imageUrl: mainUrl });
 
             localProcessed++;
             localMigrated++;
@@ -1219,7 +1181,8 @@ export function AdminDashboard() {
           productCounts[prod.id] = { name: prod.name || 'Unknown Product', quantity: 0, revenue: 0 };
         }
         productCounts[prod.id].quantity += item.quantity || 0;
-        productCounts[prod.id].revenue += (item.quantity || 0) * (prod.price || 0);
+        // In paise, so many lines add up without leftovers (src/lib/money.ts).
+        productCounts[prod.id].revenue = (toPaise(productCounts[prod.id].revenue) + toPaise((item.quantity || 0) * (prod.price || 0))) / 100;
       });
     });
     return Object.values(productCounts).sort((a, b) => b.quantity - a.quantity).slice(0, 5);
@@ -1357,8 +1320,8 @@ export function AdminDashboard() {
     // Always load orders and customers on mount so export modal and dropdowns have all parties
     const loadInitialAdminData = async () => {
       try {
-        const ordersSnap = await getDocs(query(collection(db, 'orders'), orderBy('createdAt', 'desc')));
-        setOrders(ordersSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+        // Supabase, through the staff-only order route (orderAdmin.ts).
+        setOrders(await listOrders());
         fetchCustomers();
       } catch (e) {
         console.error("Error loading initial admin data:", e);
@@ -1370,10 +1333,7 @@ export function AdminDashboard() {
       try {
         setLoading(true);
         if (activeTab === 'orders') {
-          const ordersSnap = await getDocs(query(collection(db, 'orders'), orderBy('createdAt', 'desc')));
-          const mCache = await import('../lib/cacheManager');
-          mCache.trackFirestoreRead('orders', ordersSnap.size);
-          setOrders(ordersSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+          setOrders(await listOrders());
           
           if (products.length === 0) {
             const m = await import('../store/useProducts');
@@ -1395,9 +1355,8 @@ export function AdminDashboard() {
           const isCacheFresh = mCache.cacheManager.isValid('spotlights');
           
           if (!overrides || !isCacheFresh) {
-            const docSnap = await getDoc(doc(db, 'settings', 'spotlights'));
-            mCache.trackFirestoreRead('settings', 1);
-            overrides = docSnap.exists() ? docSnap.data() : {};
+            overrides = (await fetchWebSetting('spotlights')) ?? {};
+            mCache.trackSupabaseRead('web_settings', 1);
             mCache.cacheManager.set('spotlights', overrides);
           }
 
@@ -1438,12 +1397,8 @@ export function AdminDashboard() {
           // the shop never sees.
           setReviews(await fetchAllReviews());
         } else if (activeTab === 'hero') {
-          const docSnap = await getDoc(doc(db, 'settings', 'heroBanners'));
-          if (docSnap.exists() && docSnap.data().banners) {
-            setHeroBanners(docSnap.data().banners);
-          } else {
-            setHeroBanners([]);
-          }
+          const heroData = await fetchWebSetting('heroBanners');
+          setHeroBanners(Array.isArray(heroData?.banners) ? heroData!.banners as any[] : []);
         }
       } catch (error: any) {
         console.error("Dashboard failed to retrieve live data:", error);
@@ -1477,172 +1432,43 @@ export function AdminDashboard() {
           <p className="text-xs text-muted-foreground mt-2">Please log in to access the control desk.</p>
         </div>
         
+        {/* Stage 5: staff sign in to Supabase (STAGE5_STAFF_SIGNIN.md). This
+            screen used to create a new account when an email was not found,
+            and offered Google sign-in; both are gone. Staff logins are made by
+            an admin (scripts/staffSetPasswordLinks.ts). */}
         <form onSubmit={async (e) => {
           e.preventDefault();
           const target = e.target as typeof e.target & {
              email: { value: string };
              password: { value: string };
           };
-          const m = await import('../lib/firebase');
+          setStaffSigningIn(true);
           try {
-             await m.signInWithEmail(target.email.value, target.password.value);
+             const { signInStaffWithPassword } = await import('../lib/otpAuth');
+             await signInStaffWithPassword(target.email.value, target.password.value);
              toast.success("Login successful!");
           } catch (error: any) {
-             const errMsg = error?.code || error?.message || '';
-             
-             // First check if it's a wrong password for an existing account
-             if (errMsg === 'auth/wrong-password') {
-                 toast.error('Incorrect password. Please try again.');
-                 return;
-             }
-             
-             // If account doesn't exist, try to sign up
-             if (errMsg.includes('user-not-found') || errMsg === 'auth/user-not-found') {
-                 try {
-                     await m.signUpWithEmail(target.email.value, target.password.value, 'Admin');
-                     toast.success("Admin account created and logged in!");
-                 } catch (signUpErr: any) {
-                     toast.error(`Sign Up Error: ${signUpErr.message}`);
-                 }
-                 return;
-             }
-             
-             // If they use Google Sign In, Firebase throws invalid-credential if you try to use a password
-             if (errMsg.includes('invalid-credential') || errMsg.includes('auth/invalid-login-credentials')) {
-                 toast.error(`Invalid credentials. If this was a Google account, you cannot use a password.`);
-                 return;
-             }
-
-             console.error("Sign-in failed", error);
-             toast.error(`Sign In Error: ${error.message || 'Authentication failed'}`);
+             toast.error(error?.message || 'Sign-in failed. Please try again.');
+          } finally {
+             setStaffSigningIn(false);
           }
         }} className="space-y-3 mt-6">
            <div>
-             <label className="block text-[10px] font-bold uppercase tracking-widest mb-1">Admin Email</label>
-             <input required name="email" type="email" placeholder="admin@example.com" className="w-full border border-border px-3 py-2 bg-white outline-none text-xs rounded-lg focus:border-primary transition-colors" />
+             <label htmlFor="staff-email" className="block text-[10px] font-bold uppercase tracking-widest mb-1">Staff Email</label>
+             <input id="staff-email" required name="email" type="email" autoComplete="username" placeholder="name@example.com" className="w-full border border-border px-3 py-2 bg-white outline-none text-xs rounded-lg focus:border-primary transition-colors" />
            </div>
            <div>
-             <label className="block text-[10px] font-bold uppercase tracking-widest mb-1">Password</label>
-             <input required name="password" type="password" placeholder="••••••••" className="w-full border border-border px-3 py-2 bg-white outline-none text-xs rounded-lg focus:border-primary transition-colors" />
+             <label htmlFor="staff-password" className="block text-[10px] font-bold uppercase tracking-widest mb-1">Password</label>
+             <input id="staff-password" required name="password" type="password" autoComplete="current-password" placeholder="••••••••" className="w-full border border-border px-3 py-2 bg-white outline-none text-xs rounded-lg focus:border-primary transition-colors" />
            </div>
-           <button type="submit" className="slice-btn-primary w-full py-3 mt-2">Sign In with Credentials</button>
-           <p className="text-[9px] text-center text-muted-foreground uppercase tracking-widest mt-2">
-             New Admin? Sign up using the Profile icon in the top right.
+           <button type="submit" disabled={staffSigningIn} className="slice-btn-primary w-full py-3 mt-2 disabled:opacity-60">
+             {staffSigningIn ? 'Signing in…' : 'Sign In'}
+           </button>
+           <p className="text-[10px] text-center text-muted-foreground mt-2 leading-relaxed">
+             No password yet, or forgotten it? Ask an admin for a one-time set-password link.
+             Staff whose phone is on their account can also sign in with a WhatsApp code from the profile icon at the top right.
            </p>
         </form>
-
-        <div className="relative flex py-2 items-center">
-            <div className="flex-grow border-t border-border"></div>
-            <span className="flex-shrink mx-4 text-[10px] text-muted-foreground font-bold tracking-widest uppercase">Or</span>
-            <div className="flex-grow border-t border-border"></div>
-        </div>
-
-        {typeof window !== 'undefined' && window.self !== window.top && (
-          <div className="bg-amber-50 border border-amber-200 p-3 sm:p-4 rounded-xl text-[11px] text-amber-800 leading-normal mb-4 font-semibold text-left">
-            <span className="font-black uppercase tracking-widest mb-1 text-[10px] text-amber-950 block">⚠️ Preview Iframe Warning</span>
-            Google Sign-In popups are restricted inside design preview frames by default browser privacy policies.
-            <div className="mt-2 space-y-1 text-amber-900">
-              <p>• <strong className="text-amber-950">Option 1:</strong> Use the "Admin Email" form above to sign in or register instantly.</p>
-              <p>• <strong className="text-amber-950">Option 2:</strong> Open the app in a new browser tab to use authentic Google Login.</p>
-            </div>
-          </div>
-        )}
-
-        {diagError && (
-          <div className="bg-amber-50 border border-amber-300 p-4 rounded-xl text-xs text-amber-900 leading-normal mb-6 font-medium text-left">
-            <div className="flex justify-between items-start mb-2">
-              <span className="font-extrabold text-amber-950 uppercase tracking-wider text-[9px] block">🔍 Sign-In Diagnostic Helper</span>
-              <button 
-                type="button" 
-                onClick={() => setDiagError(null)} 
-                className="text-amber-600 hover:text-amber-950 font-bold text-[10px] uppercase tracking-wide cursor-pointer"
-              >
-                Clear
-              </button>
-            </div>
-            
-            <p className="font-semibold text-red-700 mb-2">
-              Error code: <code className="bg-red-50 px-1 py-0.5 rounded border border-red-200 font-mono text-[10px]">{diagError.code || 'unknown'}</code>
-            </p>
-            <p className="text-[11px] text-amber-950 mb-3 leading-relaxed break-words">
-              {diagError.message}
-            </p>
-
-            <div className="border-t border-amber-200 pt-3 mt-3 space-y-3">
-              <span className="font-bold uppercase tracking-widest text-[9px] text-amber-950 block">Step-By-Step Solution:</span>
-              
-              {diagError.code === 'auth/unauthorized-domain' || String(diagError.code || '').includes('unauthorized-domain') || String(diagError.message || '').includes('unauthorized domain') ? (
-                <div className="space-y-2 text-[11px] text-amber-900 leading-relaxed">
-                  <p>
-                    Your current domain <strong className="bg-amber-100 px-1.5 py-0.5 text-amber-950 rounded font-mono select-all break-all">{typeof window !== 'undefined' ? window.location.hostname : 'this domain'}</strong> is not whitelisted by Firebase Auth.
-                  </p>
-                  <p className="font-bold">To fix this in 30 seconds:</p>
-                  <ol className="list-decimal list-inside space-y-1 ml-1 text-amber-950 font-medium">
-                    <li>Go to your <a href="https://console.firebase.google.com/" target="_blank" rel="noopener noreferrer" className="underline text-blue-700 font-bold hover:text-blue-900">Firebase Console</a></li>
-                    <li>Select project: <strong className="font-mono bg-white px-1 border">freshnlocal-4a420</strong></li>
-                    <li>Go to <strong className="font-sans">Authentication ➔ Settings ➔ Authorized domains</strong></li>
-                    <li>Click <strong className="font-sans">Add Domain</strong> and type or paste: <code className="bg-white px-1.5 py-0.5 border select-all font-mono text-[10px] text-amber-950 font-bold">{typeof window !== 'undefined' ? window.location.hostname : 'your-domain'}</code></li>
-                    <li>Make sure to also add <code className="bg-white px-1 border text-[10px] font-mono">freshnlocal.co</code> if you are testing on your production domain!</li>
-                  </ol>
-                </div>
-              ) : diagError.code === 'auth/operation-not-allowed' ? (
-                <div className="space-y-2 text-[11px] text-amber-900 leading-relaxed">
-                  <p>
-                    Google Sign-In is not enabled inside your Firebase project.
-                  </p>
-                  <p className="font-bold">To fix this:</p>
-                  <ol className="list-decimal list-inside space-y-1 ml-1 text-amber-950 font-medium">
-                    <li>Go to your <a href="https://console.firebase.google.com/" target="_blank" rel="noopener noreferrer" className="underline text-blue-700 font-bold">Firebase Console</a></li>
-                    <li>Go to <strong className="font-sans">Authentication ➔ Sign-in method</strong></li>
-                    <li>Click <strong className="font-sans">Add new provider</strong> (or edit existing) and select <strong className="font-sans">Google</strong></li>
-                    <li>Toggle the <strong className="font-bold">Enable</strong> switch, enter a support email, and click <strong className="font-bold">Save</strong></li>
-                  </ol>
-                </div>
-              ) : diagError.code === 'auth/popup-blocked' ? (
-                <div className="space-y-2 text-[11px] text-amber-900 leading-relaxed">
-                  <p>
-                    The browser blocked the authentication popup window.
-                  </p>
-                  <p className="font-bold">To fix this:</p>
-                  <ul className="list-disc list-inside space-y-1 ml-1 text-amber-950 font-medium">
-                    <li>Look at your browser's URL address bar for a blocked popup icon (looks like a key, 🚫 or a popup warning).</li>
-                    <li>Click it and select "Always allow popups from this site".</li>
-                    <li>Or, click "Open in new tab" in the top-right of your AI Studio workspace to log in without iframe blocks.</li>
-                  </ul>
-                </div>
-              ) : (
-                <div className="space-y-2 text-[11px] text-amber-900 leading-relaxed">
-                  <p className="font-bold">General Sign-In suggestions:</p>
-                  <ul className="list-disc list-inside space-y-1 ml-1 text-amber-950 font-medium">
-                    <li>If you are in Incognito / Private browsing, your browser may block cross-origin authentication. Try a standard window.</li>
-                    <li>You can always register a traditional account with any email/password instantly above instead!</li>
-                  </ul>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        <button 
-          onClick={async () => {
-             const m = await import('../lib/firebase');
-             try {
-               setDiagError(null);
-               await m.signIn();
-             } catch (error: any) {
-               console.error("Sign-in failed", error);
-               setDiagError(error);
-               if (error?.code === 'auth/unauthorized-domain' || error?.message?.includes('unauthorized domain')) {
-                 toast.error('Vercel Domain Not Authorized: Please add your URL to Firebase Console -> Authentication -> Settings -> Authorized domains.', { duration: 8000 });
-               } else {
-                 toast.error(`Sign In Error: ${error.message || 'Firebase block'}`);
-               }
-             }
-          }}
-          className="w-full py-3 bg-white text-foreground text-xs font-bold uppercase tracking-widest border border-border hover:bg-black/5 transition-colors rounded-lg flex justify-center items-center gap-2"
-        >
-          Sign In with Google
-        </button>
       </div>
     );
   }
@@ -1974,33 +1800,12 @@ export function AdminDashboard() {
         return;
       }
       
-      const chunks = [];
-      for (let i = 0; i < toSeed.length; i += 100) {
-        chunks.push(toSeed.slice(i, i + 100));
-      }
-
-      const seededProducts: Product[] = [];
-      
-      for (const chunk of chunks) {
-        const batch = writeBatch(db);
-        chunk.forEach(item => {
-          const newDocRef = doc(collection(db, 'products'));
-          const productPayload = {
-            ...item,
-            createdAt: Date.now(),
-            updatedAt: Date.now()
-          };
-          batch.set(newDocRef, productPayload);
-          seededProducts.push({
-            id: newDocRef.id,
-            ...productPayload
-          } as unknown as Product);
-        });
-        await batch.commit();
-      }
-
-      mirrorProductIds(seededProducts.map(p => p.id));
-      setProducts(prev => [...seededProducts, ...prev]);
+      // The server assigns the ids, so the list is reloaded from Supabase
+      // rather than assembled here.
+      await upsertProducts(toSeed.map(item => ({ ...item })));
+      const mSeed = await import('../store/useProducts');
+      await mSeed.useProducts.getState().fetchProducts(true);
+      setProducts(mSeed.useProducts.getState().products);
       toast.success(`Successfully imported ${toSeed.length} signature FNL juices!`);
     } catch (err: any) {
       if (isQuotaError(err)) {
@@ -2071,29 +1876,21 @@ export function AdminDashboard() {
         return (a.name || '').localeCompare(b.name || '');
       });
 
-      const batch = writeBatch(db);
       const updatedMap = new Map<string, string>();
       const now = Date.now();
 
       nonJuices.forEach((p, idx) => {
-        const code = String(idx + 1);
-        updatedMap.set(p.id, code);
-        batch.update(doc(db, 'products', p.id), {
-          itemCode: code,
-          updatedAt: now
-        });
+        updatedMap.set(p.id, String(idx + 1));
       });
 
       juices.forEach((p, idx) => {
-        const code = String(nonJuices.length + idx + 1);
-        updatedMap.set(p.id, code);
-        batch.update(doc(db, 'products', p.id), {
-          itemCode: code,
-          updatedAt: now
-        });
+        updatedMap.set(p.id, String(nonJuices.length + idx + 1));
       });
 
-      await batch.commit();
+      // One request for the lot (the server takes up to 600). Before Stage 2
+      // this only ever reached Firestore, so the shop and the ERP never saw
+      // renumbered codes; now they do.
+      await patchProducts([...updatedMap].map(([id, itemCode]) => ({ id, fields: { itemCode } })));
 
       const nextProducts = products.map(p => {
         if (updatedMap.has(p.id)) {
@@ -2129,12 +1926,9 @@ export function AdminDashboard() {
       const newConfig = { ...spotlightsConfig, [key]: updatedItem };
       setSpotlightsConfig(newConfig);
 
-      // Save directly to Firestore for auto-save
       const optimizedItem = { ...updatedItem };
 
-      await setDocMirrored(doc(db, 'settings', 'spotlights'), {
-        [key]: optimizedItem
-      }, { merge: true });
+      await writeSetting('spotlights', { [key]: optimizedItem });
 
       const mCache = await import('../lib/cacheManager');
       const existingCache = mCache.cacheManager.get<any>('spotlights', true) || {};
@@ -2167,7 +1961,7 @@ export function AdminDashboard() {
       const newBanner = { id: Date.now().toString(), imageUrl: url, link: '' };
       const newBanners = [...heroBanners, newBanner];
       
-      await setDocMirrored(doc(db, 'settings', 'heroBanners'), { banners: newBanners }, { merge: true });
+      await writeSetting('heroBanners', { banners: newBanners });
       setHeroBanners(newBanners);
       
       toast.success('Banner uploaded!', { id: toastId });
@@ -2183,7 +1977,7 @@ export function AdminDashboard() {
   const deleteHeroBanner = async (bannerId: string) => {
     try {
       const newBanners = heroBanners.filter(b => b.id !== bannerId);
-      await setDocMirrored(doc(db, 'settings', 'heroBanners'), { banners: newBanners }, { merge: true });
+      await writeSetting('heroBanners', { banners: newBanners });
       setHeroBanners(newBanners);
       toast.success('Banner deleted');
     } catch (error) {
@@ -2194,7 +1988,7 @@ export function AdminDashboard() {
   const updateHeroBannerLink = async (bannerId: string, link: string) => {
     try {
       const newBanners = heroBanners.map(b => b.id === bannerId ? { ...b, link } : b);
-      await setDocMirrored(doc(db, 'settings', 'heroBanners'), { banners: newBanners }, { merge: true });
+      await writeSetting('heroBanners', { banners: newBanners });
       setHeroBanners(newBanners);
       toast.success('Banner link updated');
     } catch (error) {
@@ -2223,7 +2017,7 @@ export function AdminDashboard() {
     setDraggedBannerIndex(null);
 
     try {
-      await setDocMirrored(doc(db, 'settings', 'heroBanners'), { banners: newBanners }, { merge: true });
+      await writeSetting('heroBanners', { banners: newBanners });
       toast.success('Banners rearranged');
     } catch (error) {
       toast.error('Failed to rearrange banners');
@@ -2258,6 +2052,15 @@ export function AdminDashboard() {
     }
   };
 
+  // Put the order the server returned on screen, in the list and the open panel.
+  // Always the server's copy, never the one built here, so the total shown is
+  // the total saved.
+  const showSavedOrder = (saved: AdminOrder | null | undefined) => {
+    if (!saved) return;
+    setOrders(prev => prev.map(o => o.id === saved.id ? saved : o));
+    setSelectedOrder(prev => prev && prev.id === saved.id ? saved : prev);
+  };
+
   const handleRemoveItemFromOrder = async (orderId: string, itemIndex: number) => {
     try {
       const order = orders.find(o => o.id === orderId);
@@ -2268,29 +2071,13 @@ export function AdminDashboard() {
       }
       const newItems = [...order.items];
       newItems.splice(itemIndex, 1);
-      
-      const itemsSubtotal = newItems.reduce((sum, item) => {
-        const p = item.product || item;
-        return sum + (p.price || 0) * (item.quantity || 1);
-      }, 0);
-      const orderDiscount = order.discount || (order.pointsRedeemed ? 100 : 0);
-      const newTotal = Math.max(0, itemsSubtotal - orderDiscount);
 
-      await updateDoc(doc(db, 'orders', orderId), { 
-        items: newItems, 
-        totalAmount: newTotal,
-        updatedAt: Date.now() 
-      });
-      syncOrderChange(orderId, 'lines');
-      
-      const updatedOrder = { ...order, items: newItems, totalAmount: newTotal };
-      setOrders(orders.map(o => o.id === orderId ? updatedOrder : o));
-      if (selectedOrder && selectedOrder.id === orderId) {
-        setSelectedOrder(updatedOrder);
-      }
+      // The server works out the total from the lines and the order's discount.
+      const { order: saved } = await setOrderLines(orderId, newItems);
+      showSavedOrder(saved);
       toast.success('Item removed from order');
     } catch (e: any) {
-      handleFirestoreError(e, OperationType.UPDATE, `orders/${orderId}`);
+      console.error(`[ORDERS] removing a line from ${orderId} failed:`, e);
       toast.error(e?.message || 'Failed to remove item');
     }
   };
@@ -2303,29 +2090,12 @@ export function AdminDashboard() {
       
       const newItems = [...order.items];
       newItems[itemIndex] = { ...newItems[itemIndex], quantity: newQuantity };
-      
-      const itemsSubtotal = newItems.reduce((sum, item) => {
-        const p = item.product || item;
-        return sum + (p.price || 0) * (item.quantity || 1);
-      }, 0);
-      const orderDiscount = order.discount || (order.pointsRedeemed ? 100 : 0);
-      const newTotal = Math.max(0, itemsSubtotal - orderDiscount);
 
-      await updateDoc(doc(db, 'orders', orderId), { 
-        items: newItems, 
-        totalAmount: newTotal,
-        updatedAt: Date.now() 
-      });
-      syncOrderChange(orderId, 'lines');
-      
-      const updatedOrder = { ...order, items: newItems, totalAmount: newTotal };
-      setOrders(orders.map(o => o.id === orderId ? updatedOrder : o));
-      if (selectedOrder && selectedOrder.id === orderId) {
-        setSelectedOrder(updatedOrder);
-      }
+      const { order: saved } = await setOrderLines(orderId, newItems);
+      showSavedOrder(saved);
       toast.success('Item quantity updated');
     } catch (e: any) {
-      handleFirestoreError(e, OperationType.UPDATE, `orders/${orderId}`);
+      console.error(`[ORDERS] changing a quantity on ${orderId} failed:`, e);
       toast.error(e?.message || 'Failed to update item quantity');
     }
   };
@@ -2354,22 +2124,10 @@ export function AdminDashboard() {
         itemToUpdate.price = finalPrice;
       }
       newItems[itemIndex] = itemToUpdate;
-      
-      const itemsSubtotal = newItems.reduce((sum, item) => {
-        const p = item.product || item;
-        return sum + (p.price || 0) * (item.quantity || 1);
-      }, 0);
-      const orderDiscount = order.discount || (order.pointsRedeemed ? 100 : 0);
-      const newTotal = Math.max(0, itemsSubtotal - orderDiscount);
 
-      await updateDoc(doc(db, 'orders', orderId), { 
-        items: newItems, 
-        totalAmount: newTotal,
-        priceUpdatedEmailPending: true,
-        shippingEmailStatus: null,
-        updatedAt: Date.now() 
-      });
-      syncOrderChange(orderId, 'lines');
+      // A new price owes the customer the updated-rates email; the server
+      // queues it rather than sending one per edit.
+      const { order: saved } = await setOrderLines(orderId, newItems, { queueRatesEmail: true });
 
       // Save remembered price for HoReCa customer
       const customerUserId = order.userId || '';
@@ -2380,20 +2138,10 @@ export function AdminDashboard() {
         await saveCustomerHorecaPrice(customerUserId, pId, finalPrice, pName, customerEmail, pUnit);
       }
       
-      const updatedOrder = { 
-        ...order, 
-        items: newItems, 
-        totalAmount: newTotal, 
-        priceUpdatedEmailPending: true, 
-        shippingEmailStatus: null 
-      };
-      setOrders(orders.map(o => o.id === orderId ? updatedOrder : o));
-      if (selectedOrder && selectedOrder.id === orderId) {
-        setSelectedOrder(updatedOrder);
-      }
+      showSavedOrder(saved);
       toast.success('Item price updated & customer rate remembered!');
     } catch (e: any) {
-      handleFirestoreError(e, OperationType.UPDATE, `orders/${orderId}`);
+      console.error(`[ORDERS] changing a price on ${orderId} failed:`, e);
       toast.error(e?.message || 'Failed to update item price');
     }
   };
@@ -2424,24 +2172,10 @@ export function AdminDashboard() {
         });
       }
       
-      const itemsSubtotal = newItems.reduce((sum, item) => {
-        const p = item.product || item;
-        return sum + (p.price || 0) * (item.quantity || 1);
-      }, 0);
-      const orderDiscount = order.discount || (order.pointsRedeemed ? 100 : 0);
-      const newTotal = Math.max(0, itemsSubtotal - orderDiscount);
-      
       // JSON clone to strictly strip undefined nested fields
       const cleanItems = JSON.parse(JSON.stringify(newItems));
 
-      await updateDoc(doc(db, 'orders', orderId), { 
-        items: cleanItems, 
-        totalAmount: newTotal,
-        priceUpdatedEmailPending: true,
-        shippingEmailStatus: null,
-        updatedAt: Date.now() 
-      });
-      syncOrderChange(orderId, 'lines');
+      const { order: saved } = await setOrderLines(orderId, cleanItems, { queueRatesEmail: true });
 
       // Save remembered price if added
       const customerUserIdAdd = order.userId || '';
@@ -2450,21 +2184,11 @@ export function AdminDashboard() {
         await saveCustomerHorecaPrice(customerUserIdAdd, productToAdd.id || '', productToAdd.price, productToAdd.name, customerEmailAdd);
       }
       
-      const updatedOrder = { 
-        ...order, 
-        items: newItems, 
-        totalAmount: newTotal, 
-        priceUpdatedEmailPending: true, 
-        shippingEmailStatus: null 
-      };
-      setOrders(orders.map(o => o.id === orderId ? updatedOrder : o));
-      if (selectedOrder && selectedOrder.id === orderId) {
-        setSelectedOrder(updatedOrder);
-      }
+      showSavedOrder(saved);
       setOrderProductSearch('');
       toast.success('Product added & rate queued');
     } catch (e: any) {
-      handleFirestoreError(e, OperationType.UPDATE, `orders/${orderId}`);
+      console.error(`[ORDERS] adding a product to ${orderId} failed:`, e);
       toast.error(e?.message || 'Failed to add product');
     }
   };
@@ -2472,40 +2196,20 @@ export function AdminDashboard() {
   const handleUpdateOrderStatus = async (orderId: string, status: string) => {
     try {
       const order = orders.find(o => o.id === orderId);
-      
-      let initialEmailStatus: string | null = null;
-      if (order && order.shippingDetails?.email) {
-        try {
-          await fetch('/api/emails/send-status-email', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ order, id: orderId, status }),
-          });
-          initialEmailStatus = status;
-        } catch (emailErr) {
-          console.error("Failed to send direct status update email, will let background trigger poll retry:", emailErr);
-        }
-      }
 
+      // No email call from here any more: the server sends the status email,
+      // when order emails are switched on, as part of saving the status.
       const isDeliveredOrTakeaway = status === 'delivered' || status === 'takeaway';
       let pointsAwardedNow = false;
       let pointsGivenCount = 0;
 
-      const orderUpdates: any = { 
-        status, 
-        shippingEmailStatus: initialEmailStatus,
-        updatedAt: Date.now() 
-      };
+      const orderUpdates: any = { status };
 
       // Award loyalty points ONLY on order delivery/takeaway and strictly ONCE (idempotent protection)
       if (isDeliveredOrTakeaway && order && !order.pointsAwarded) {
         const pointsToGive = typeof order.pointsEarned === 'number'
           ? order.pointsEarned
           : (order.isHoreca || order.customerType === 'horeca' ? 0 : Math.floor((order.totalAmount || 0) / 100) * 2);
-
-        if (order.pointsEarned === undefined) {
-          orderUpdates.pointsEarned = pointsToGive;
-        }
 
         if (pointsToGive > 0 && order.userId) {
           try {
@@ -2545,8 +2249,9 @@ export function AdminDashboard() {
         }
       }
 
-      await updateDoc(doc(db, 'orders', orderId), orderUpdates);
-      syncOrderChange(orderId, 'status');
+      const { order: saved, emailSent } = await setOrderStatus(orderId, status, {
+        pointsAwarded: orderUpdates.pointsAwarded === true,
+      });
 
       if (status === 'confirmed' && order) {
         const customerUserId = order.userId || '';
@@ -2564,10 +2269,7 @@ export function AdminDashboard() {
         }
       }
 
-      setOrders(orders.map(o => o.id === orderId ? { ...o, ...orderUpdates } : o));
-      if (selectedOrder && selectedOrder.id === orderId) {
-        setSelectedOrder(prev => prev ? { ...prev, ...orderUpdates } : null);
-      }
+      showSavedOrder(saved);
       if (pointsAwardedNow && order?.userId) {
         setCustomers(prev => prev.map(c => c.uid === order.userId ? { ...c, points: (c.points || 0) + pointsGivenCount } : c));
         
@@ -2590,40 +2292,28 @@ export function AdminDashboard() {
         ptsMessage = ' (HoReCa B2B order - no loyalty points)';
       }
 
-      toast.success(`Order ${orderId.slice(0, 6)} changed to ${status}${initialEmailStatus ? ' & email notification sent' : ''}${ptsMessage}`);
-    } catch (e) {
-      handleFirestoreError(e, OperationType.UPDATE, `orders/${orderId}`);
-      toast.error('Failed to update status.');
+      toast.success(`Order ${orderId.slice(0, 6)} changed to ${status}${emailSent ? ' & email notification sent' : ''}${ptsMessage}`);
+    } catch (e: any) {
+      console.error(`[ORDERS] changing the status of ${orderId} failed:`, e);
+      toast.error(e?.message || 'Failed to update status.');
+      // The dropdown already shows the new value; put the saved one back.
+      setSelectedOrder(prev => prev && prev.id === orderId ? { ...prev, status: orders.find(o => o.id === orderId)?.status ?? prev.status } : prev);
     }
   };
 
   const handleDeleteOrder = async (orderId: string) => {
     try {
+      // Soft delete, then the cancellation email, both on the server.
+      const { emailSent } = await deleteOrder(orderId);
       if (selectedOrder && selectedOrder.id === orderId) {
         setSelectedOrder(null);
       }
-      
-      const orderToCancel = orders.find(o => o.id === orderId);
-      if (orderToCancel && orderToCancel.shippingDetails?.email) {
-        try {
-          await fetch('/api/emails/cancel-order', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ order: orderToCancel, id: orderId }),
-          });
-        } catch (emailErr) {
-          console.error("Failed to send cancellation email on delete:", emailErr);
-        }
-      }
-
-      await deleteDoc(doc(db, 'orders', orderId));
-      syncOrderChange(orderId, 'deleted');
-      setOrders(orders.filter(o => o.id !== orderId));
+      setOrders(prev => prev.filter(o => o.id !== orderId));
       setOrderToDelete(null);
-      toast.success('Order deleted and cancellation email sent successfully.');
-    } catch (e) {
-      handleFirestoreError(e, OperationType.DELETE, `orders/${orderId}`);
-      toast.error('Failed to delete order.');
+      toast.success(emailSent ? 'Order deleted and cancellation email sent.' : 'Order deleted. No cancellation email was sent.');
+    } catch (e: any) {
+      console.error(`[ORDERS] deleting ${orderId} failed:`, e);
+      toast.error(e?.message || 'Failed to delete order.');
     }
   };
 
@@ -2657,16 +2347,21 @@ export function AdminDashboard() {
       const finalSubCategory = productSection === 'juices' ? (newProduct.subCategory || 'cold-pressed') : null;
 
       const finalImageUrl = newProduct.imageUrl || '';
-      const productId = editingProductId || doc(collection(db, 'products')).id;
+      // Built field by field rather than spread from the form, because the
+      // server accepts only known option fields and real numbers. The form
+      // keeps every number as text, '' included.
+      const toNum = (s: unknown) => (s === '' || s === null || s === undefined || !Number.isFinite(Number(s)) ? null : Number(s));
       const variantsToSave = (newProduct.variants || []).map(v => ({
-        ...v,
+        unit: v.unit || '',
         packSize: v.packSize || '',
         quantityValue: v.quantityValue ? Number(v.quantityValue) : null,
         quantityUnit: v.quantityUnit || 'Kg',
-        price: Number(v.price),
+        price: Number(v.price) || 0,
         originalPrice: v.originalPrice ? Number(v.originalPrice) : null,
         horecaPrice: v.horecaPrice ? Number(v.horecaPrice) : null,
         horecaUnit: v.horecaUnit || '',
+        horecaQuantityValue: toNum(v.horecaQuantityValue),
+        horecaQuantityUnit: v.horecaQuantityUnit || null,
       }));
 
       const useBasePricing = newProduct.useBasePricing ?? false;
@@ -2682,61 +2377,40 @@ export function AdminDashboard() {
       const finalInStock = newProduct.inStock !== false;
       const finalIsDeactivated = !!newProduct.isDeactivated;
 
+      const formFields = {
+        itemCode: newProduct.itemCode ? newProduct.itemCode.trim() : '',
+        name: newProduct.name,
+        price: Number(newProduct.price),
+        originalPrice: newProduct.originalPrice ? Number(newProduct.originalPrice) : null,
+        horecaPrice: newProduct.horecaPrice ? Number(newProduct.horecaPrice) : null,
+        horecaUnit: newProduct.horecaUnit || '',
+        category: finalCategory,
+        subCategory: finalSubCategory,
+        description: newProduct.description,
+        imageUrl: finalImageUrl,
+        unit: newProduct.unit || '',
+        quantityValue: newProduct.quantityValue ? Number(newProduct.quantityValue) : null,
+        quantityUnit: newProduct.quantityUnit || 'Kg',
+        packSize: newProduct.packSize || '',
+        variants: variantsToSave,
+        useBasePricing,
+        basePrice,
+        baseUnit,
+        baseOriginalPrice,
+        baseHorecaPrice,
+        inStock: finalInStock,
+        isDeactivated: finalIsDeactivated,
+      };
+
+      // Saved through the server (src/lib/catalogueWrite.ts), straight to
+      // Supabase. It sets updatedAt itself and assigns the id of a new product.
+      let productId = editingProductId || '';
       if (editingProductId) {
-        await updateDocMirrored(doc(db, 'products', editingProductId), {
-          itemCode: newProduct.itemCode ? newProduct.itemCode.trim() : '',
-          name: newProduct.name,
-          price: Number(newProduct.price),
-          originalPrice: newProduct.originalPrice ? Number(newProduct.originalPrice) : null,
-          horecaPrice: newProduct.horecaPrice ? Number(newProduct.horecaPrice) : null,
-          horecaUnit: newProduct.horecaUnit || '',
-          category: finalCategory,
-          subCategory: finalSubCategory,
-          description: newProduct.description,
-          imageUrl: finalImageUrl,
-          unit: newProduct.unit || '',
-          quantityValue: newProduct.quantityValue ? Number(newProduct.quantityValue) : null,
-          quantityUnit: newProduct.quantityUnit || 'Kg',
-          packSize: newProduct.packSize || '',
-          variants: variantsToSave,
-          useBasePricing,
-          basePrice,
-          baseUnit,
-          baseOriginalPrice,
-          baseHorecaPrice,
-          inStock: finalInStock,
-          isDeactivated: finalIsDeactivated,
-          updatedAt: Date.now()
-        });
+        await patchProduct(editingProductId, formFields);
       } else {
-        await setDocMirrored(doc(db, 'products', productId), {
-          itemCode: newProduct.itemCode ? newProduct.itemCode.trim() : '',
-          name: newProduct.name,
-          price: Number(newProduct.price),
-          originalPrice: newProduct.originalPrice ? Number(newProduct.originalPrice) : null,
-          horecaPrice: newProduct.horecaPrice ? Number(newProduct.horecaPrice) : null,
-          horecaUnit: newProduct.horecaUnit || '',
-          category: finalCategory,
-          subCategory: finalSubCategory,
-          description: newProduct.description,
-          imageUrl: finalImageUrl,
-          unit: newProduct.unit || '',
-          quantityValue: newProduct.quantityValue ? Number(newProduct.quantityValue) : null,
-          quantityUnit: newProduct.quantityUnit || 'Kg',
-          packSize: newProduct.packSize || '',
-          variants: variantsToSave,
-          useBasePricing,
-          basePrice,
-          baseUnit,
-          baseOriginalPrice,
-          baseHorecaPrice,
-          stock: 100,
-          inStock: finalInStock,
-          isDeactivated: finalIsDeactivated,
-          orderIndex: 999,
-          createdAt: Date.now(),
-          updatedAt: Date.now()
-        });
+        const created = await upsertProducts([{ ...formFields, stock: 100, orderIndex: 999 }]);
+        productId = created.created?.[0] || '';
+        if (!productId) throw new Error('The product was saved but no id came back. Reload to see it.');
       }
       firestoreDurationMs = performance.now() - firestoreStartTime;
 
@@ -3368,84 +3042,27 @@ export function AdminDashboard() {
       };
     }
 
+    // Stage 6: Supabase Storage (bucket web-images) through a signed upload
+    // address the server hands to staff only. See src/lib/imageUpload.ts.
     const uploadStartTime = performance.now();
-    const originalPath = `${pathPrefix}/${Date.now()}_${file.name}`;
-    let mainUrl = '';
+    const mainUrl = await uploadImage(file, pathPrefix as ImageFolder, { onProgress });
+    const uploadCompleteTime = performance.now();
+    uploadedUrlsCache.current[cacheKey] = mainUrl;
 
-    try {
-      const storageRef = ref(storage, originalPath);
-      const uploadTask = uploadBytesResumable(storageRef, file);
-      
-      await new Promise<void>((resolve, reject) => {
-        uploadTask.on(
-          'state_changed',
-          (snapshot) => {
-            const progress = (snapshot.bytesTransferred / snapshot.totalBytes) * 100;
-            if (onProgress) onProgress(progress);
-          },
-          (error) => reject(error),
-          () => resolve()
-        );
-      });
-      
-      const uploadCompleteTime = performance.now();
-      mainUrl = await getDownloadURL(storageRef);
-      const urlRetrievalCompleteTime = performance.now();
-      
-      uploadedUrlsCache.current[cacheKey] = mainUrl;
-
-      return {
-        url: mainUrl,
-        timing: {
-          fileName: file.name,
-          fileSizeKB: file.size / 1024,
-          selectTime,
-          uploadStartTime,
-          uploadCompleteTime,
-          urlRetrievalCompleteTime,
-          uploadDurationMs: uploadCompleteTime - uploadStartTime,
-          urlRetrievalDurationMs: urlRetrievalCompleteTime - uploadCompleteTime,
-          totalUploadDurationMs: urlRetrievalCompleteTime - selectTime
-        }
-      };
-    } catch (primaryStorageErr) {
-      console.warn(`Primary storage upload failed. Retrying with fallback storage bucket...`, primaryStorageErr);
-      const storageRef = ref(fallbackStorage, originalPath);
-      const uploadTask = uploadBytesResumable(storageRef, file);
-      
-      await new Promise<void>((resolve, reject) => {
-        uploadTask.on(
-          'state_changed',
-          (snapshot) => {
-            const progress = (snapshot.bytesTransferred / snapshot.totalBytes) * 100;
-            if (onProgress) onProgress(progress);
-          },
-          (error) => reject(error),
-          () => resolve()
-        );
-      });
-      
-      const uploadCompleteTime = performance.now();
-      mainUrl = await getDownloadURL(storageRef);
-      const urlRetrievalCompleteTime = performance.now();
-      
-      uploadedUrlsCache.current[cacheKey] = mainUrl;
-
-      return {
-        url: mainUrl,
-        timing: {
-          fileName: file.name,
-          fileSizeKB: file.size / 1024,
-          selectTime,
-          uploadStartTime,
-          uploadCompleteTime,
-          urlRetrievalCompleteTime,
-          uploadDurationMs: uploadCompleteTime - uploadStartTime,
-          urlRetrievalDurationMs: urlRetrievalCompleteTime - uploadCompleteTime,
-          totalUploadDurationMs: urlRetrievalCompleteTime - selectTime
-        }
-      };
-    }
+    return {
+      url: mainUrl,
+      timing: {
+        fileName: file.name,
+        fileSizeKB: file.size / 1024,
+        selectTime,
+        uploadStartTime,
+        uploadCompleteTime,
+        urlRetrievalCompleteTime: uploadCompleteTime,
+        uploadDurationMs: uploadCompleteTime - uploadStartTime,
+        urlRetrievalDurationMs: 0,
+        totalUploadDurationMs: uploadCompleteTime - selectTime
+      }
+    };
   };
 
   const processImageFile = async (file: File, callback: (url: string) => void, _cropSquare: boolean = false) => {
@@ -3509,7 +3126,7 @@ export function AdminDashboard() {
   const handleConfirmDeleteProduct = async () => {
     if (!productToDelete) return;
     try {
-      await deleteDocMirrored(doc(db, 'products', productToDelete));
+      await deleteProducts([productToDelete]);
       setProducts(products.filter(p => p.id !== productToDelete));
       toast.success('Product catalog item cleared.');
     } catch (error) {
@@ -3525,10 +3142,9 @@ export function AdminDashboard() {
     const target = productToDeactivate;
     const toastId = toast.loading(`Deactivating "${target.name}"...`);
     try {
-      await updateDoc(doc(db, 'products', target.id), {
-        isDeactivated: true,
-        updatedAt: Date.now()
-      });
+      // Before Stage 2 this was a plain Firestore update with no copy to
+      // Supabase, so a deactivated product stayed on sale in the shop.
+      await patchProduct(target.id, { isDeactivated: true });
       const updated = products.map(p => p.id === target.id ? { ...p, isDeactivated: true } : p);
       setProducts(updated);
 
@@ -3556,10 +3172,7 @@ export function AdminDashboard() {
     if (!target) return;
     const toastId = toast.loading(`Reactivating "${target.name}"...`);
     try {
-      await updateDoc(doc(db, 'products', target.id), {
-        isDeactivated: false,
-        updatedAt: Date.now()
-      });
+      await patchProduct(target.id, { isDeactivated: false });
       const updated = products.map(p => p.id === target.id ? { ...p, isDeactivated: false } : p);
       setProducts(updated);
 
@@ -3620,16 +3233,12 @@ export function AdminDashboard() {
       
       if (productsToUpdate.length > 0) {
         let updatedCount = 0;
-        for (const p of productsToUpdate) {
-           try {
-             await updateDocMirrored(doc(db, 'products', p.id), { 
-               category: newCat,
-               updatedAt: Date.now()
-             });
-             updatedCount++;
-           } catch(e: any) {
-             console.error(`Failed to update product category for ${p.name}:`, e.message);
-           }
+        try {
+          const res = await patchProducts(productsToUpdate.map(p => ({ id: p.id, fields: { category: newCat } })));
+          updatedCount = res.written?.length ?? 0;
+        } catch (e: any) {
+          console.error('Failed to move products to the renamed category:', e.message);
+          toast.error(`Category renamed, but its products could not be moved: ${e.message}`);
         }
         if (updatedCount > 0) {
           const m = await import('../store/useProducts');
@@ -3697,7 +3306,7 @@ export function AdminDashboard() {
       const updates: { id: string, data: any }[] = [];
       newOrder.forEach((p, idx) => {
         const newOrderIndex = (idx + 1) * 10;
-        let pData: any = { orderIndex: newOrderIndex, updatedAt: Date.now() };
+        let pData: any = { orderIndex: newOrderIndex };
         if (p.id === itemToMove.id && categoryChanged) {
            pData.category = itemToMove.category;
            if (p.category === 'fnl juices' || p.category === 'fnl juice') {
@@ -3709,17 +3318,9 @@ export function AdminDashboard() {
         }
       });
 
-      const chunks = [];
-      for (let i = 0; i < updates.length; i += 100) {
-        const batch = writeBatch(db);
-        const chunk = updates.slice(i, i + 100);
-        chunk.forEach(update => {
-          batch.update(doc(db, 'products', update.id), update.data);
-        });
-        await batch.commit();
+      if (updates.length > 0) {
+        await patchProducts(updates.map(u => ({ id: u.id, fields: u.data })));
       }
-
-      mirrorProductIds(updates.map(u => u.id));
 
       const updatedProducts = products.map(p => {
         const match = newOrder.find(no => no.id === p.id);
@@ -3769,7 +3370,7 @@ export function AdminDashboard() {
   const handleToggleStock = async (product: Product) => {
     try {
       const newStockStatus = !(product.inStock ?? true);
-      await updateDocMirrored(doc(db, 'products', product.id), { inStock: newStockStatus, updatedAt: Date.now() });
+      await patchProduct(product.id, { inStock: newStockStatus });
       setProducts(products.map(p => p.id === product.id ? { ...p, inStock: newStockStatus } : p));
       toast.success(`${product.name} marked as ${newStockStatus ? 'In Stock' : 'Out of Stock'}`);
     } catch (error) {
@@ -3838,16 +3439,15 @@ export function AdminDashboard() {
           price: updatedProduct.price,
           basePrice: parsedPrice,
           variants: updatedProduct.variants,
-          updatedAt: Date.now()
         };
         if (updatedProduct.originalPrice) updateData.originalPrice = updatedProduct.originalPrice;
         if (updatedProduct.horecaPrice) updateData.horecaPrice = updatedProduct.horecaPrice;
 
-        await updateDocMirrored(doc(db, 'products', product.id), updateData);
+        await patchProduct(product.id, updateData);
         setProducts(products.map(p => p.id === product.id ? updatedProduct : p));
         toast.success(`Base price updated to ₹${parsedPrice}/${product.baseUnit || 'Kg'}. Recalculated main price to ₹${updatedProduct.price}`);
       } else {
-        await updateDocMirrored(doc(db, 'products', product.id), { price: parsedPrice, updatedAt: Date.now() });
+        await patchProduct(product.id, { price: parsedPrice });
         setProducts(products.map(p => p.id === product.id ? { ...p, price: parsedPrice } : p));
         toast.success(`Price updated to ₹${parsedPrice}`);
       }
@@ -3978,15 +3578,10 @@ export function AdminDashboard() {
   const commitBulkUpdates = async () => {
     try {
       setLoading(true);
-      const chunks = [];
-      for (let i = 0; i < bulkChangedProducts.length; i += 100) {
-        chunks.push(bulkChangedProducts.slice(i, i + 100));
-      }
-
-      for (const chunk of chunks) {
-        const batch = writeBatch(db);
-        chunk.forEach(item => {
-          const docRef = doc(db, 'products', item.id);
+      const creates: any[] = [];
+      const patches: Array<{ id: string; fields: any }> = [];
+      {
+        bulkChangedProducts.forEach(item => {
           const nextData: any = {
             name: item.updated.name,
             category: item.updated.category,
@@ -4046,18 +3641,18 @@ export function AdminDashboard() {
           if (item.updated.variants !== undefined) nextData.variants = item.updated.variants;
 
           if (item.isNew) {
-            nextData.createdAt = Date.now();
-            batch.set(docRef, nextData);
+            creates.push({ ...nextData, id: item.id });
           } else {
-            batch.update(docRef, nextData);
+            patches.push({ id: item.id, fields: nextData });
           }
         });
-        await batch.commit();
       }
 
-      // writeBatch has no per-document hook, so the touched ids go over
-      // explicitly. The helper coalesces them into one request.
-      mirrorProductIds(bulkChangedProducts.map(item => item.id));
+      // Validated as a whole by the server: one bad cell (a price that is not
+      // a number, say) rejects that request with the reason, rather than
+      // half-applying the sheet.
+      if (creates.length) await upsertProducts(creates);
+      if (patches.length) await patchProducts(patches);
 
       const m = await import('../store/useProducts');
       await m.useProducts.getState().fetchProducts(true);
@@ -4259,7 +3854,7 @@ export function AdminDashboard() {
         });
 
         const updated: any = match ? { ...match } : {
-          id: doc(collection(db, 'products')).id,
+          id: newClientProductId(),
           name: parsed.name,
           category: parsed.category,
           description: '',
@@ -4627,14 +4222,24 @@ export function AdminDashboard() {
     }
   };
 
+  // Reviews live in Supabase (web_reviews). This used to delete from
+  // Firestore, which the shop no longer reads: it said "deleted" and the
+  // review stayed up. Now it goes through the staff-checked server route,
+  // which soft-deletes the row, and the list changes only once the server
+  // confirms.
   const deleteReview = async (reviewId: string) => {
+    setDeletingReview(true);
     try {
-      await deleteDoc(doc(db, 'reviews', reviewId));
-      setReviews(reviews.filter(r => r.id !== reviewId));
-      toast.success("Review deleted successfully");
+      const result = await deleteReviewOnServer(reviewId);
+      if (!result.ok) throw new Error(result.reason || 'the server refused it');
+      setReviews(prev => prev.filter(r => r.id !== reviewId));
+      setReviewToDelete(null);
+      toast.success('Review deleted. It no longer shows on the shop.');
     } catch (error) {
-      console.error(error);
-      toast.error("Failed to delete review");
+      console.error('[REVIEWS] delete failed:', error);
+      toast.error(`Review not deleted: ${error instanceof Error ? error.message : 'please try again'}`);
+    } finally {
+      setDeletingReview(false);
     }
   };
 
@@ -4749,7 +4354,7 @@ export function AdminDashboard() {
               </div>
               <div className="slice-bento !p-4 sm:!p-5 flex flex-col gap-1 sm:gap-2">
                 <span className="text-muted-foreground text-[9px] sm:text-[10px] font-black uppercase tracking-widest">Total Revenue</span>
-                <span className="text-2xl sm:text-3xl font-black text-primary tracking-tighter">₹{filteredOrders.filter(o => o.status !== 'cancelled').reduce((sum, o) => sum + (Number(o.totalAmount) || 0), 0)}</span>
+                <span className="text-2xl sm:text-3xl font-black text-primary tracking-tighter">₹{formatRupees(sumRupees(filteredOrders.filter(o => o.status !== 'cancelled').map(o => o.totalAmount)))}</span>
               </div>
               <div className="slice-bento !p-4 sm:!p-5 flex flex-col gap-1 sm:gap-2">
                 <span className="text-muted-foreground text-[9px] sm:text-[10px] font-black uppercase tracking-widest">Total Pending</span>
@@ -4766,7 +4371,7 @@ export function AdminDashboard() {
                       <span className="text-xs font-bold text-foreground truncate">{p.name}</span>
                       <div className="flex justify-between items-center text-[9px]">
                         <span className="text-muted-foreground font-bold">{p.quantity} units</span>
-                        <span className="text-primary font-mono font-black">₹{p.revenue}</span>
+                        <span className="text-primary font-mono font-black">₹{formatRupees(p.revenue)}</span>
                       </div>
                     </div>
                   ))}
@@ -5755,7 +5360,7 @@ export function AdminDashboard() {
                     <Sparkles className="w-4 h-4 sm:w-5 sm:h-5 text-amber-500" /> Cloud Storage Migrate
                   </h3>
                   <p className="text-muted-foreground text-[9px] sm:text-xxs font-semibold leading-relaxed">
-                    Optimize database storage by shifting embedded base64 product images into secure Firebase Cloud Storage buckets. This prevents slow loads and memory crashes.
+                    Optimize database storage by shifting embedded base64 product images into image storage. This prevents slow loads and memory crashes.
                   </p>
                 </div>
 
@@ -6314,7 +5919,7 @@ export function AdminDashboard() {
                               >
                                 <Download className="w-3 h-3 text-emerald-600" /> Export Excel
                               </button>
-                              {customer.role !== 'admin' && (
+                              {user?.role === 'admin' && customer.uid !== user?.uid && customer.role !== 'admin' && (
                                 <button 
                                   onClick={() => handleSetRole(customer, 'admin')}
                                   className="text-[10px] font-bold uppercase tracking-widest px-2.5 py-1.5 rounded-lg bg-red-500/10 text-red-600 hover:bg-red-500/20 transition-colors"
@@ -6322,12 +5927,14 @@ export function AdminDashboard() {
                                   Make Admin
                                 </button>
                               )}
+                              {user?.role === 'admin' && customer.uid !== user?.uid && (
                               <button 
                                 onClick={() => handleSetRole(customer, customer.role === 'horeca' ? 'customer' : 'horeca')}
                                 className={`text-[10px] font-bold uppercase tracking-widest px-2.5 py-1.5 rounded-lg transition-colors ${customer.role === 'horeca' ? 'bg-muted text-foreground hover:bg-muted/80' : 'bg-primary/10 text-primary hover:bg-primary/20'}`}
                               >
                                 {customer.role === 'horeca' ? 'Revoke HoReCa' : 'Make HoReCa'}
                               </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -6959,7 +6566,7 @@ export function AdminDashboard() {
                     </div>
                     
                     <button
-                      onClick={() => deleteReview(review.id!)}
+                      onClick={() => setReviewToDelete(review)}
                       className="shrink-0 p-2 text-muted-foreground hover:bg-red-50 hover:text-red-500 rounded-xl border border-transparent hover:border-red-100 transition-colors"
                       title="Delete Review"
                     >
@@ -7122,15 +6729,15 @@ export function AdminDashboard() {
                   type="button"
                   onClick={async () => {
                     try {
-                      await updateDoc(doc(db, 'orders', selectedOrder.id), {
-                        priceUpdatedEmailPending: true,
-                        shippingEmailStatus: null,
-                        updatedAt: Date.now()
-                      });
-                      syncOrderChange(selectedOrder.id, 'emailFlags');
-                      toast.success('Updated rates email queued for customer!');
+                      const r = await sendRatesEmail(selectedOrder.id);
+                      showSavedOrder(r.order);
+                      toast.success(r.emailSent
+                        ? 'Updated rates emailed to the customer.'
+                        : r.emailsEnabled
+                          ? 'Rates email queued; it was not sent (no email address, or the mail server refused it).'
+                          : 'Rates email queued. Order emails are switched off, so nothing was sent.');
                     } catch (e: any) {
-                      toast.error('Failed to queue rate email');
+                      toast.error(e?.message || 'Failed to queue rate email');
                     }
                   }}
                   className="bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[10px] sm:text-xs px-2.5 py-1.5 rounded-lg shadow-sm transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
@@ -7572,6 +7179,53 @@ export function AdminDashboard() {
       )}
 
       {/* Custom Deletion Confirmation Modal: Orders */}
+      {reviewToDelete && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4"
+          onKeyDown={(e) => { if (e.key === 'Escape' && !deletingReview) setReviewToDelete(null); }}
+        >
+          <div className="fixed inset-0 bg-background/80 backdrop-blur-sm" onClick={() => { if (!deletingReview) setReviewToDelete(null); }} />
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="delete-review-title"
+            aria-describedby="delete-review-body"
+            className="bg-secondary border border-border rounded-2xl max-w-md w-full p-6 shadow-2xl relative z-10 animate-in fade-in zoom-in-95 duration-200"
+          >
+            <h3 id="delete-review-title" className="text-lg font-black uppercase text-foreground">
+              Delete {reviewToDelete.userName ? `${reviewToDelete.userName}'s` : 'this'} review?
+            </h3>
+            <div id="delete-review-body">
+              <p className="text-xs text-muted-foreground mt-2">
+                {reviewToDelete.rating ? `${reviewToDelete.rating}★ on product ${reviewToDelete.productId}: ` : ''}
+                "{String(reviewToDelete.comment ?? '').slice(0, 120)}{String(reviewToDelete.comment ?? '').length > 120 ? '…' : ''}"
+              </p>
+              <p className="text-[11px] text-foreground mt-3">
+                It will be removed from the shop and from the product's rating. The record is kept, so it can be restored in the database if needed.
+              </p>
+            </div>
+            <div className="flex justify-end gap-3 mt-6">
+              <button
+                autoFocus
+                disabled={deletingReview}
+                onClick={() => setReviewToDelete(null)}
+                className="px-4 py-2 border border-border rounded-xl text-[10px] font-extrabold uppercase tracking-widest text-muted-foreground hover:bg-muted/10 transition-all cursor-pointer disabled:opacity-50"
+              >
+                Keep review
+              </button>
+              <button
+                disabled={deletingReview}
+                onClick={() => deleteReview(reviewToDelete.id)}
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-[10px] font-extrabold uppercase tracking-widest transition-all cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                {deletingReview ? 'Deleting…' : 'Delete review'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {orderToDelete && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
           <div className="fixed inset-0 bg-background/80 backdrop-blur-sm" onClick={() => setOrderToDelete(null)} />

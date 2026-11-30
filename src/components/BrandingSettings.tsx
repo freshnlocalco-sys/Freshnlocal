@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useSettings } from '../store/useSettings';
-import { ref, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
-import { storage } from '../lib/firebase';
+import { uploadImage } from '../lib/imageUpload';
 import toast from 'react-hot-toast';
 import { motion, AnimatePresence } from 'motion/react';
 import { Upload, Trash2, Globe, Save, RefreshCw, AlertCircle, CheckCircle2 } from 'lucide-react';
@@ -141,23 +140,12 @@ export function BrandingSettings() {
 
       setUploadProgress(30);
       const extension = isJpg ? 'png' : selectedFile.name.split('.').pop() || 'png';
-      const storagePath = `branding/favicon_${Date.now()}.${extension}`;
-      const storageRef = ref(storage, storagePath);
-
-      const uploadTask = uploadBytesResumable(storageRef, finalFile);
-
-      await new Promise<void>((resolve, reject) => {
-        uploadTask.on('state_changed',
-          (snapshot) => {
-            const progress = (snapshot.bytesTransferred / snapshot.totalBytes) * 70;
-            setUploadProgress(30 + progress);
-          },
-          (error) => reject(error),
-          () => resolve()
-        );
+      // Stage 6: Supabase Storage (web-images/branding), via a signed upload
+      // address the server gives staff only. See src/lib/imageUpload.ts.
+      const downloadUrl = await uploadImage(finalFile, 'branding', {
+        fileName: `favicon.${extension}`,
+        onProgress: (p) => setUploadProgress(30 + p * 0.7),
       });
-
-      const downloadUrl = await getDownloadURL(storageRef);
       setUploadProgress(100);
 
       // Save to Firestore & State & DOM immediately
@@ -407,7 +395,7 @@ export function BrandingSettings() {
                     {selectedFile 
                       ? 'Displaying local uncommitted file upload' 
                       : faviconUrl 
-                        ? 'Displaying active custom Firebase storage icon' 
+                        ? 'Displaying active custom uploaded icon' 
                         : 'Displaying fallback /favicon.ico file'}
                   </p>
                 </div>

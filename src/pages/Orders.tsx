@@ -1,9 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { fetchMyOrders } from '../lib/orderHistory';
-import { READ_ORDERS_FROM_SUPABASE } from '../lib/orderSource';
-import { collection, query, where, getDocs, orderBy, doc, getDoc } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType, useAuth, isQuotaError } from '../lib/firebase';
-import { trackFirestoreRead } from '../lib/cacheManager';
+import { fetchProductById } from '../lib/catalogue';
+import { handleFirestoreError, OperationType, useAuth, isQuotaError } from '../lib/auth';
 import { Order, useCart, Product } from '../store/useCart';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { SEO } from '../components/SEO';
@@ -150,12 +148,12 @@ export function Orders() {
 
         if (product.id) {
           try {
-            const docRef = doc(db, 'products', product.id);
-            const docSnap = await getDoc(docRef);
-            if (docSnap.exists()) {
-              const data = docSnap.data();
-              if (data.inStock !== false) {
-                addItem({ id: product.id, ...data } as any, qty);
+            // The live product from Supabase, so the cart gets today's price.
+            // Firestore is frozen since Stage 2 and would add a stale one.
+            const data = await fetchProductById(String(product.id));
+            if (data) {
+              if (data.inStock !== false && !data.isDeactivated) {
+                addItem(data, qty);
                 itemsAdded++;
                 continue;
               }
@@ -204,28 +202,11 @@ export function Orders() {
       try {
         setLoading(true);
 
-        if (READ_ORDERS_FROM_SUPABASE) {
-          // Orders live in Supabase now. The server returns them in the shape
-          // Firestore used to, already newest-first, so nothing below changes.
-          const mine = await fetchMyOrders();
-          if (!mine.ok) throw new Error(mine.reason || 'Could not load your orders.');
-          setOrders((mine.orders ?? []) as Order[]);
-          return;
-        }
-
-        const q = query(
-          collection(db, 'orders'),
-          where('userId', '==', user.uid)
-        );
-        const snapshot = await getDocs(q);
-        trackFirestoreRead('orders', snapshot.size);
-        const fetchedOrders = snapshot.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data()
-        })) as Order[];
-
-        fetchedOrders.sort((a, b) => b.createdAt - a.createdAt);
-        setOrders(fetchedOrders);
+        // Orders live in Supabase. The server returns them in the shape
+        // Firestore used to, already newest-first.
+        const mine = await fetchMyOrders();
+        if (!mine.ok) throw new Error(mine.reason || 'Could not load your orders.');
+        setOrders((mine.orders ?? []) as Order[]);
       } catch (error: any) {
         if (isQuotaError(error)) {
            toast.error("Database limit reached. Could not load history.");
@@ -361,7 +342,7 @@ export function Orders() {
                       <div className="flex items-center gap-4">
                         {product.imageUrl ? (
                           <div className="w-16 aspect-[4/3] rounded-xl overflow-hidden bg-white dark:bg-white border border-border flex-shrink-0">
-                            <img src={product.imageUrl} alt={product.name} loading="lazy" className="w-full h-full object-contain object-center" />
+                            <img src={product.imageUrl || undefined} alt={product.name} loading="lazy" className="w-full h-full object-contain object-center" />
                           </div>
                         ) : (
                           <div className="w-16 aspect-[4/3] bg-background border border-border rounded-xl flex items-center justify-center flex-shrink-0">

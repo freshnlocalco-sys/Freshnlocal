@@ -2,17 +2,16 @@ import React, { useEffect, useState, useMemo } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { SEO } from '../components/SEO';
-import { doc, getDoc } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType, isQuotaError, useAuth } from '../lib/firebase';
+import { useAuth } from '../lib/auth';
 import { Product, useCart } from '../store/useCart';
 import { ArrowLeft, Plus, Minus, ShoppingBag, Sparkles, ShieldCheck, Truck, RotateCcw, Zap, Heart, Building2 } from 'lucide-react';
 import { getCategoryImage } from '../lib/constants';
+import { NoImage } from '../components/NoImage';
 import { useSettings } from '../store/useSettings';
 import { useProducts } from '../store/useProducts';
 import { useWishlist } from '../store/useWishlist';
 import { useRecentlyViewed } from '../store/useRecentlyViewed';
-import { cacheManager, trackFirestoreRead, trackSupabaseRead } from '../lib/cacheManager';
-import { usingSupabaseCatalogue } from '../lib/supabase';
+import { cacheManager, trackSupabaseRead } from '../lib/cacheManager';
 import { fetchProductById } from '../lib/catalogue';
 import { ProductCard } from '../components/ProductCard';
 import { ProductReviews } from '../components/ProductReviews';
@@ -142,31 +141,10 @@ export function ProductDetail() {
 
         // 4. Fetch from the catalogue backend if not found anywhere else
         await cacheManager.fetchDeduplicated(`product_detail_fetch_${id}`, async () => {
-          let fetchedProduct: Product | null = null;
-
-          if (usingSupabaseCatalogue()) {
-            // Same columns and same mapper as the list, so a product looks
-            // identical whether it is reached by link or by browsing.
-            fetchedProduct = await fetchProductById(id);
-            trackSupabaseRead('web_products', fetchedProduct ? 1 : 0);
-          } else {
-            const docRef = doc(db, 'products', id);
-            const docSnap = await getDoc(docRef);
-
-            trackFirestoreRead('products', 1);
-
-            if (docSnap.exists()) {
-              const data = docSnap.data();
-              const pPrice = Number(data.price) || 0;
-              const pMrp = Number(data.originalPrice) || Number(data.mrp) || Number(data.MRP) || 0;
-              fetchedProduct = {
-                id: docSnap.id,
-                ...data,
-                price: pPrice,
-                originalPrice: pMrp > pPrice ? pMrp : undefined
-              } as Product;
-            }
-          }
+          // Same columns and same mapper as the list, so a product looks
+          // identical whether it is reached by link or by browsing.
+          const fetchedProduct: Product | null = await fetchProductById(id);
+          trackSupabaseRead('web_products', fetchedProduct ? 1 : 0);
 
           if (fetchedProduct) {
             // Cache single product details
@@ -177,13 +155,11 @@ export function ProductDetail() {
           }
         });
       } catch (error: any) {
-        if (isQuotaError(error)) {
-          setIsOffline(true);
-          setOfflineError(error?.message || String(error));
-          toast.error(`Database error: ${error?.message || String(error)}`, { duration: 8000 });
-        } else {
-          handleFirestoreError(error, OperationType.GET, 'products');
-        }
+        // A failed read is not "product not found": show the offline state
+        // with a generic message, and keep the detail in the console only.
+        console.error('[PRODUCT_DETAIL] catalogue read failed', { productId: id, error });
+        setIsOffline(true);
+        setOfflineError('We could not load this product right now. Please try again.');
       } finally {
         setLoading(false);
       }
@@ -304,6 +280,9 @@ export function ProductDetail() {
               }`} 
             />
           </button>
+          {!productImgSrc ? (
+            <NoImage name={product.name} className="absolute inset-0 w-full h-full" />
+          ) : (
           <img 
             src={productImgSrc} 
             alt={product.name}
@@ -318,6 +297,7 @@ export function ProductDetail() {
             className={`absolute inset-0 w-full h-full object-contain object-center transition-all duration-300 ${product.inStock === false ? 'grayscale opacity-75' : ''}`}
             referrerPolicy="no-referrer"
           />
+          )}
         </div>
 
         {/* Product Configurations Panel */}

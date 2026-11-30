@@ -12,7 +12,8 @@
     "postbuild": "node scripts/generate-meta.js",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "tsx --test catalogueWrite.test.ts orderAdmin.test.ts horecaPrices.test.ts imageUpload.test.ts accountServer.test.ts recoveryLink.test.ts money.test.ts"
   },
   "dependencies": {
     "@babel/parser": "^8.0.4",
@@ -27,7 +28,6 @@
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "firebase": "^12.13.0",
-    "firebase-admin": "^14.1.0",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
     "nodemailer": "^9.0.3",

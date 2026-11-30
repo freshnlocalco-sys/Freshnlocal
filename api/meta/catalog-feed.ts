@@ -1,20 +1,5 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import { initializeFirestore, collection, getDocs, doc, getDoc, getFirestore } from 'firebase/firestore';
-import firebaseConfig from '../../firebaseServerConfig.js';
+import { readProducts, readSetting } from '../../catalogueRead.mjs';
 import { generateMetaFeedXml, type ProductFeedInput } from '../../src/lib/metaFeedGenerator.js';
-
-let dbInstance: any = null;
-
-function getDb() {
-  if (!dbInstance) {
-    const app = (getApps().find(a => a.name === '[DEFAULT]') ?? initializeApp(firebaseConfig)) /* the DEFAULT app, by name: emailTriggers creates a named one, and getApp() throws when only named apps exist */;
-    dbInstance = initializeFirestore(app, {
-      experimentalForceLongPolling: true
-    }, firebaseConfig.firestoreDatabaseId || "ai-studio-6ec7829e-2bd5-4dd4-9c99-1e64c572ed67");
-  }
-  return dbInstance;
-}
-
 // In-memory feed cache for edge / serverless instances (TTL: 60 seconds for near real-time live data)
 let cachedFeed: { xml: string; stats: any; timestamp: number } | null = null;
 const CACHE_TTL_MS = 60 * 1000;
@@ -36,25 +21,22 @@ export default async function handler(req: any, res: any) {
       feedXml = cachedFeed.xml;
       feedStats = { ...cachedFeed.stats, cached: true, cacheAgeSeconds: Math.round((now - cachedFeed.timestamp) / 1000) };
     } else {
-      const db = getDb();
-
-      // Fetch products and categories config concurrently
-      const [productsSnapshot, categoriesConfigSnap] = await Promise.all([
-        getDocs(collection(db, 'products')),
-        getDoc(doc(db, 'settings', 'categoriesConfig')).catch(() => null)
+      // Supabase is the only catalogue source (catalogueRead.mjs). The
+      // settings read may fail on its own: a feed without custom category
+      // mappings is still valid, exactly as it was under Firestore.
+      const [rawProducts, catData] = await Promise.all([
+        readProducts(),
+        readSetting('categoriesConfig').catch((err: unknown) => {
+          console.warn('[META-CATALOG-FEED] categoriesConfig unavailable, using default mappings:', err instanceof Error ? err.message : err);
+          return {} as Record<string, any>;
+        }),
       ]);
 
-      // Firestore hands back untyped documents. Product docs do carry name and
-      // price, so this asserts the shape the generator needs rather than
-      // checking it -- the same trust server.ts places in this data. Surfaced
-      // when api/ joined the typecheck (tsconfig include) on dev.
-      const products = productsSnapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
-      })) as ProductFeedInput[];
-
-      const catData = categoriesConfigSnap && categoriesConfigSnap.exists() ? categoriesConfigSnap.data() : {};
-      const customMappings = catData.metaCategoryMapping || {};
+      // catalogueRead hands back the camelCase product shape the generator was
+      // written against; this asserts it rather than checking it, the same
+      // trust server.ts places in this data.
+      const products = rawProducts as unknown as ProductFeedInput[];
+      const customMappings = (catData as Record<string, any>).metaCategoryMapping || {};
 
       const result = generateMetaFeedXml(products, {
         baseUrl: 'https://www.freshnlocal.co',

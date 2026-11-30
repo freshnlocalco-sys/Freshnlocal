@@ -6,12 +6,13 @@
  * as `web_saved_recipes` and `web_recipe_chats`, rows owned by a user_id under
  * row level security.
  *
- * Every function here takes the same shape: try Supabase when the browser holds
- * a customer session, and otherwise do exactly what the page used to do against
- * Firestore. Staff are the only people left on the Firebase path and they are
- * not the audience for a recipe assistant, but a staff member who opens it
- * should get a working page rather than a silent no-op -- which is what a
- * straight port to Supabase would have given them.
+ * Supabase when the browser holds a customer session. Without one -- staff, who
+ * still sign in with Firebase until Stage 5 -- nothing is stored on a server
+ * any more (Stage 4, STAGE4_HORECA_RECIPES.md): listChats throws, so the page
+ * falls back to the chat history it keeps in this browser, chat saves are
+ * skipped, and saving a recipe says it needs a customer sign-in. Staff recipe
+ * data copied to Supabase on 26 Oct is still there, under their account, and
+ * reappears once staff sign in with Supabase.
  *
  * Shapes are translated back to what the pages already render (`updatedAt` and
  * `createdAt` in epoch milliseconds, `recipeMarkdown`), so RecipeAI and Profile
@@ -19,10 +20,14 @@
  */
 
 import { supabase } from './supabase';
-import { db } from './firebase';
-import {
-  collection, doc, setDoc, addDoc, deleteDoc, getDocs, query, orderBy,
-} from 'firebase/firestore';
+
+/** Thrown where a Firebase-only sign-in used to reach Firestore. */
+export class NoCustomerSessionError extends Error {
+  constructor(what: string) {
+    super(`${what} needs a customer sign-in (phone and WhatsApp code).`);
+    this.name = 'NoCustomerSessionError';
+  }
+}
 
 export interface ChatSessionRow {
   id: string;
@@ -85,18 +90,8 @@ export async function listChats(uid: string): Promise<ChatSessionRow[]> {
     }));
   }
 
-  const snap = await getDocs(
-    query(collection(db, 'users', uid, 'recipeChat'), orderBy('updatedAt', 'desc'))
-  );
-  return snap.docs.map(d => {
-    const data = d.data() as any;
-    return {
-      id: d.id,
-      title: data.title || 'New Chef Chat',
-      messages: Array.isArray(data.messages) ? data.messages : [],
-      updatedAt: ms(data.updatedAt),
-    };
-  });
+  // The page catches this and loads the history kept in this browser.
+  throw new NoCustomerSessionError('Chat history across devices');
 }
 
 /** Create or replace one session. Same call for both, as setDoc always was. */
@@ -129,11 +124,7 @@ export async function saveChat(
     return;
   }
 
-  await setDoc(doc(db, 'users', uid, 'recipeChat', id), {
-    messages: session.messages,
-    title: session.title,
-    updatedAt: session.updatedAt,
-  });
+  // No customer session: the page already keeps this chat in this browser.
 }
 
 export async function deleteChat(uid: string, id: string): Promise<void> {
@@ -153,7 +144,7 @@ export async function deleteChat(uid: string, id: string): Promise<void> {
     return;
   }
 
-  await deleteDoc(doc(db, 'users', uid, 'recipeChat', id));
+  // No customer session: nothing was stored on a server to delete.
 }
 
 // ---------------------------------------------------------------------------
@@ -180,18 +171,7 @@ export async function listSavedRecipes(uid: string): Promise<SavedRecipeRow[]> {
     }));
   }
 
-  const snap = await getDocs(
-    query(collection(db, 'users', uid, 'savedRecipes'), orderBy('createdAt', 'desc'))
-  );
-  return snap.docs.map(d => {
-    const data = d.data() as any;
-    return {
-      id: d.id,
-      title: data.title ?? null,
-      recipeMarkdown: data.recipeMarkdown || data.recipe || '',
-      createdAt: ms(data.createdAt),
-    };
-  });
+  return [];
 }
 
 /** Returns the new row's id, which the page keeps so it can unsave it again. */
@@ -218,12 +198,7 @@ export async function saveRecipe(
     return id;
   }
 
-  const ref = await addDoc(collection(db, 'users', uid, 'savedRecipes'), {
-    recipeMarkdown,
-    createdAt: Date.now(),
-    ...(title ? { title } : {}),
-  });
-  return ref.id;
+  throw new NoCustomerSessionError('Saving a recipe');
 }
 
 export async function deleteSavedRecipe(uid: string, id: string): Promise<void> {
@@ -240,5 +215,5 @@ export async function deleteSavedRecipe(uid: string, id: string): Promise<void> 
     return;
   }
 
-  await deleteDoc(doc(db, 'users', uid, 'savedRecipes', id));
+  throw new NoCustomerSessionError('Removing a saved recipe');
 }

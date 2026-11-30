@@ -1,5 +1,3 @@
-import { doc, getDoc, collection, query, limit, startAfter, getDocs, orderBy, QueryConstraint, QueryDocumentSnapshot } from 'firebase/firestore';
-import { db } from './firebase';
 
 const CACHE_TTL = 12 * 60 * 60 * 1000; // 12 hours
 
@@ -113,57 +111,5 @@ export const cacheManager = {
 
     activePromises[key] = promise;
     return promise;
-  },
-
-  /**
-   * Paginated Products Fetcher (loads in chunks of 50 in background)
-   */
-  async fetchProductsPaginated(): Promise<any[]> {
-    return this.fetchDeduplicated('products_paginated', async () => {
-      let allProducts: any[] = [];
-      let lastDoc: QueryDocumentSnapshot | null = null;
-      let hasMore = true;
-      const pageSize = 50;
-
-      while (hasMore) {
-        const constraints: QueryConstraint[] = [
-          orderBy('__name__'), // robust deterministic ID ordering
-          limit(pageSize)
-        ];
-
-        if (lastDoc) {
-          constraints.push(startAfter(lastDoc));
-        }
-
-        const q = query(collection(db, 'products'), ...constraints);
-        const querySnapshot = await getDocs(q);
-
-        trackFirestoreRead('products', querySnapshot.size);
-
-        const chunk = querySnapshot.docs.map(doc => {
-          const data = doc.data();
-          const pPrice = Number(data.price) || 0;
-          const pMrp = Number(data.originalPrice) || Number(data.mrp) || Number(data.MRP) || 0;
-          return {
-            id: doc.id,
-            ...data,
-            price: pPrice,
-            originalPrice: pMrp > pPrice ? pMrp : undefined
-          };
-        });
-
-        allProducts = [...allProducts, ...chunk];
-
-        if (querySnapshot.size < pageSize) {
-          hasMore = false;
-        } else {
-          lastDoc = querySnapshot.docs[querySnapshot.docs.length - 1];
-        }
-      }
-
-      // Save complete products list back to cache
-      this.set('products_v3', allProducts);
-      return allProducts;
-    });
   }
 };

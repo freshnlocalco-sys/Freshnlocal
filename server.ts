@@ -4,11 +4,9 @@ import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
 import dotenv from "dotenv";
 import crypto from "crypto";
-import { setupOrderEmailTriggers, sendCancellationEmailDirect, sendStatusUpdateEmailDirect } from "./emailTriggers";
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getFirestore, collection, getDocs, query, orderBy, limit, doc, addDoc, updateDoc, deleteDoc, getDoc } from 'firebase/firestore';
-import firebaseConfig from './firebase-applet-config.json';
+import { readProducts, readSetting } from './catalogueRead.mjs';
 import { registerCatalogueMirror, mirrorConfigured } from './catalogueMirror';
+import { registerCatalogueWrite } from './catalogueWrite';
 import { registerOrderMirror, orderMirrorConfigured } from './orderMirror';
 import { registerOrderCreate } from './orderCreate';
 import { registerOrderHistory } from './orderHistory';
@@ -16,7 +14,10 @@ import { registerOtpHook } from './whatsappOtp';
 import { registerReviews } from './reviews';
 import { registerAdminPoints } from './adminPoints';
 import { registerOrderAdminSync } from './orderAdminSync';
-import { handleStaffToken } from './staffPhoneAuth';
+import { registerOrderAdmin } from './orderAdmin';
+import { registerHorecaPrices } from './horecaPrices';
+import { registerImageUpload } from './imageUpload';
+import { registerAccountServer } from './accountServer';
 import { handleRegister } from './customerRegistration';
 import { generateMetaFeedXml } from './src/lib/metaFeedGenerator';
 
@@ -121,21 +122,17 @@ async function startServer() {
         feedXml = cachedServerFeed.xml;
         feedStats = { ...cachedServerFeed.stats, cached: true, cacheAgeSeconds: Math.round((now - cachedServerFeed.timestamp) / 1000) };
       } else {
-        const appInstance = (getApps().find(a => a.name === '[DEFAULT]') ?? initializeApp(firebaseConfig)) /* the DEFAULT app, by name: emailTriggers creates a named one, and getApp() throws when only named apps exist */;
-        const db = getFirestore(appInstance, firebaseConfig.firestoreDatabaseId || "ai-studio-6ec7829e-2bd5-4dd4-9c99-1e64c572ed67");
-
-        const [productsSnapshot, categoriesConfigSnap] = await Promise.all([
-          getDocs(collection(db, 'products')),
-          getDoc(doc(db, 'settings', 'categoriesConfig')).catch(() => null)
+        // Supabase is the only catalogue source (catalogueRead.mjs). The
+        // settings read may fail on its own: a feed without custom category
+        // mappings is still valid, exactly as it was under Firestore.
+        const [products, catData] = await Promise.all([
+          readProducts(),
+          readSetting('categoriesConfig').catch((err: unknown) => {
+            console.warn('[META-CATALOG-FEED] categoriesConfig unavailable, using default mappings:', err instanceof Error ? err.message : err);
+            return {} as Record<string, any>;
+          }),
         ]);
-
-        const products = productsSnapshot.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data()
-        }));
-
-        const catData = categoriesConfigSnap && categoriesConfigSnap.exists() ? categoriesConfigSnap.data() : {};
-        const customMappings = catData.metaCategoryMapping || {};
+        const customMappings = (catData as Record<string, any>).metaCategoryMapping || {};
 
         const result = generateMetaFeedXml(products as any[], {
           baseUrl: 'https://www.freshnlocal.co',
@@ -573,44 +570,22 @@ Format your output exactly as a JSON object with these keys:
     }
   });
 
-  // API route for explicit cancellation email sending (when an order is deleted)
-  app.post("/api/emails/cancel-order", async (req, res) => {
-    try {
-      const { order, id } = req.body;
-      if (!order || !id) {
-        return res.status(400).json({ error: "Missing order or id" });
-      }
-      
-      // Attempt to send the email directly
-      await sendCancellationEmailDirect(order, id);
-      res.json({ success: true });
-    } catch (error: any) {
-      console.error(`[EMAIL-API] Failed to send cancellation email:`, error);
-      res.status(500).json({ error: error?.message || "Failed to send cancellation email" });
-    }
-  });
-
-  // API route for direct, real-time status email sending on update
-  app.post("/api/emails/send-status-email", async (req, res) => {
-    try {
-      const { order, id, status } = req.body;
-      if (!order || !id || !status) {
-        return res.status(400).json({ error: "Missing order, id, or status" });
-      }
-      
-      await sendStatusUpdateEmailDirect(order, id, status);
-      res.json({ success: true });
-    } catch (error: any) {
-      console.error(`[EMAIL-API] Failed to send status update email:`, error);
-      res.status(500).json({ error: error?.message || "Failed to send status update email" });
-    }
-  });
+  // The two /api/emails/* routes that were here took an order body from anyone
+  // and emailed whatever address it named. They are gone: the cancellation
+  // email is sent by the order delete itself (orderAdmin.ts), after a staff
+  // check, from the order as Supabase holds it.
 
   // Copies an admin's product and settings edits from Firestore into Supabase
   // as they happen, so the catalogue the storefront reads cannot go stale while
   // writes still land in Firestore. Takes ids only and re-reads Firestore
   // itself -- see catalogueMirror.ts.
   registerCatalogueMirror(app);
+
+  // Stage 2: admin catalogue writes go straight to Supabase through this route
+  // (catalogueWrite.ts). The mirror above stays registered for a transition
+  // period only, so a dashboard tab still open on the old build keeps its edits
+  // reaching the shop. Remove it once Stage 2 has been live for a while.
+  registerCatalogueWrite(app);
 
   // The same route the deployed function serves (api/orders.ts), so a
   // checkout run locally exercises the real path instead of posting into Vite's
@@ -630,11 +605,23 @@ Format your output exactly as a JSON object with these keys:
   // order page reads. See orderAdminSync.ts.
   registerOrderAdminSync(app);
 
-  // Phone sign-in steps. Same handlers api/account.ts serves on Vercel.
-  app.post('/api/account/staff-token', async (req, res) => {
-    const { status, body } = await handleStaffToken(req.body);
-    res.status(status).json(body);
-  });
+  // Stage 3: the admin dashboard reads and changes orders in Supabase through
+  // this route (orderAdmin.ts). admin-sync above stays for a transition period,
+  // so a dashboard tab still open on the old build keeps its edits reaching
+  // the customer. Remove it once Stage 3 has been live for a while.
+  registerOrderAdmin(app);
+
+  // Stage 4: HoReCa remembered rates, read by the customer and saved by staff,
+  // in Supabase. See horecaPrices.ts.
+  registerHorecaPrices(app);
+
+  // Stage 6: image uploads go to Supabase Storage via a signed address. See imageUpload.ts.
+  registerImageUpload(app);
+
+  // Stage 5: accounts from Supabase (me, own profile, customer list, roles). See accountServer.ts.
+  registerAccountServer(app);
+
+  // Customer registration. Same handler api/account.ts serves on Vercel.
   app.post('/api/account/register', async (req, res) => {
     const { status, body } = await handleRegister(req.body);
     res.status(status).json(body);
@@ -681,12 +668,8 @@ Format your output exactly as a JSON object with these keys:
 
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
-    // Start the background automated order email triggers
-    try {
-      setupOrderEmailTriggers();
-    } catch (triggerErr) {
-      console.error("Failed to initialize background order email triggers:", triggerErr);
-    }
+    // No background order-email poller any more (Stage 3, STAGE3_ORDERS.md).
+    // Running this server no longer emails anybody on its own.
   });
 }
 

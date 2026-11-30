@@ -373,7 +373,7 @@ export function FreshiFloatingChatbot() {
                               <div className="flex items-center gap-2 min-w-0 pr-2">
                                 {prod.imageUrl ? (
                                   <img
-                                    src={prod.imageUrl}
+                                    src={prod.imageUrl || undefined}
                                     alt={prod.name}
                                     className="w-9 h-9 rounded-lg object-cover bg-secondary shrink-0 border border-border/40"
                                   />

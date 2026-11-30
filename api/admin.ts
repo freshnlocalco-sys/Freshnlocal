@@ -23,6 +23,10 @@
 
 import { handleAwardPoints, handleAwardOrderPoints } from '../adminPoints.js';
 import { handleMirrorRequest } from '../catalogueMirror.js';
+import { handleCatalogueWrite } from '../catalogueWrite.js';
+import { handleSaveHorecaPrice } from '../horecaPrices.js';
+import { handleImageUploadUrl } from '../imageUpload.js';
+import { handleCustomers, handleSetRole } from '../accountServer.js';
 
 type Reply = { status: number; body: unknown };
 const ACTIONS: Record<string, (body: unknown) => Promise<Reply>> = {
@@ -33,6 +37,15 @@ const ACTIONS: Record<string, (body: unknown) => Promise<Reply>> = {
   'mirror-catalogue': (b) => handleMirrorRequest(
     typeof b === 'string' ? (() => { try { return JSON.parse(b); } catch { return {}; } })() : b
   ),
+  // Stage 2: admin product and settings writes, straight to Supabase.
+  'catalogue-write': (b) => handleCatalogueWrite(b),
+  // Stage 4: staff save a customer's HoReCa rate, to Supabase.
+  'horeca-price': (b) => handleSaveHorecaPrice(b),
+  // Stage 6: a one-time signed address to upload one image to Supabase Storage.
+  'image-upload-url': (b) => handleImageUploadUrl(b),
+  // Stage 5: the dashboard's customer list (staff) and role changes (admins only).
+  customers: (b) => handleCustomers(b),
+  'set-role': (b) => handleSetRole(b),
 };
 
 /** The action from the rewrite's ?action=, or the URL's last part as a fallback. */

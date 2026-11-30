@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { useAuth } from '../lib/firebase';
+import { useAuth } from '../lib/auth';
 import { fetchReviews as loadReviews, submitReview, deleteReview, type Review } from '../lib/reviews';
 import { Star, Trash2 } from 'lucide-react';
 import toast from 'react-hot-toast';
