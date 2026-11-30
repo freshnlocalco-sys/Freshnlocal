@@ -1,7 +1,7 @@
 /**
  * Small, dependency-free phone rules shared by the sign-in endpoints.
  *
- * Kept apart from staffPhoneAuth.ts on purpose: that module loads
+ * Kept apart from the old staffPhoneAuth.ts (removed in Stage 5) on purpose: that module loaded
  * firebase-admin, a large package, and registration must never depend on it.
  * On 27 Nov 2026 api/account.ts crashed on load in production (every action,
  * registration included) and firebase-admin was the one new dependency in it.

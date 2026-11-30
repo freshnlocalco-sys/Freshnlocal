@@ -7,6 +7,7 @@ import { Shop } from './pages/Shop';
 import { Cart } from './pages/Cart';
 import { AdminDashboard } from './pages/AdminDashboard';
 import { Profile } from './pages/Profile';
+import { SetPassword } from './pages/SetPassword';
 import { RecipeAI } from './pages/RecipeAI';
 import { ProductDetail } from './pages/ProductDetail';
 import { Orders } from './pages/Orders';
@@ -260,6 +261,8 @@ export default function App() {
           <Route path="admin/promotions" element={<Navigate to="/admin/offers" replace />} />
           <Route path="admin/branding" element={<AdminDashboard />} />
           <Route path="profile" element={<Profile />} />
+          {/* Stage 5: where a staff member's one-time set-password link lands. */}
+          <Route path="set-password" element={<SetPassword />} />
           <Route path="orders" element={<Orders />} />
           <Route path="about" element={<About />} />
           <Route path="returns" element={<Returns />} />

@@ -17,7 +17,7 @@ import { registerOrderAdminSync } from './orderAdminSync';
 import { registerOrderAdmin } from './orderAdmin';
 import { registerHorecaPrices } from './horecaPrices';
 import { registerImageUpload } from './imageUpload';
-import { handleStaffToken } from './staffPhoneAuth';
+import { registerAccountServer } from './accountServer';
 import { handleRegister } from './customerRegistration';
 import { generateMetaFeedXml } from './src/lib/metaFeedGenerator';
 
@@ -618,11 +618,10 @@ Format your output exactly as a JSON object with these keys:
   // Stage 6: image uploads go to Supabase Storage via a signed address. See imageUpload.ts.
   registerImageUpload(app);
 
-  // Phone sign-in steps. Same handlers api/account.ts serves on Vercel.
-  app.post('/api/account/staff-token', async (req, res) => {
-    const { status, body } = await handleStaffToken(req.body);
-    res.status(status).json(body);
-  });
+  // Stage 5: accounts from Supabase (me, own profile, customer list, roles). See accountServer.ts.
+  registerAccountServer(app);
+
+  // Customer registration. Same handler api/account.ts serves on Vercel.
   app.post('/api/account/register', async (req, res) => {
     const { status, body } = await handleRegister(req.body);
     res.status(status).json(body);

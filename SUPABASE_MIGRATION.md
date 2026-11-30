@@ -674,3 +674,9 @@ HoReCa remembered rates are read and saved through the server (`horecaPrices.ts`
 # Stage 6: images to Supabase Storage (built 28 Nov 2026, not released, nothing copied yet)
 
 Dashboard uploads go to the public bucket `web-images` through a staff-only signed upload address (`imageUpload.ts`); Firebase Storage is gone from the code. `scripts/moveImagesToSupabase.ts` copies the 406 existing images (233.5 MB) and rewrites links in web_products, web_settings, web_recipe_chats and the ERP's products table, with an undo map. Details in **STAGE6_IMAGES.md**.
+
+---
+
+# Stage 5: staff sign in to Supabase (built 30 Nov 2026, not released)
+
+Staff and the HoReCa account sign in to Supabase with email + password (logins made by `scripts/staffSetPasswordLinks.ts`), or with a WhatsApp code for a phone that is one staff member's, valid 12 hours. Roles come only from web_users; the client-side `admin@` auto-admin rule, Google sign-in and self sign-up are gone, and the built site no longer contains Firebase. Details, threat model and release steps in **STAGE5_STAFF_SIGNIN.md**. Releasing it needs the owner's go-ahead.

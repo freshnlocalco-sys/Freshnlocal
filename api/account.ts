@@ -2,9 +2,13 @@
  * POST /api/account/<action> -- customer and staff sign-in steps that need the
  * server. One Vercel function for the group (the Hobby plan allows 12).
  *
- *   register     compulsory name + email after a WhatsApp code (customerRegistration.ts)
- *   staff-token  a fresh WhatsApp sign-in traded for a staff Firebase session
- *                (staffPhoneAuth.ts)
+ *   register       compulsory name + email after a WhatsApp code (customerRegistration.ts)
+ *   horeca-prices  the caller's own HoReCa rates (horecaPrices.ts)
+ *   me, profile    the caller's own account, and saving it (accountServer.ts)
+ *
+ * The old staff-token action (a WhatsApp sign-in traded for a Firebase session)
+ * was removed in Stage 5: staff now sign in to Supabase directly, and the
+ * server decides who they are (firebaseAuth.ts, STAGE5_STAFF_SIGNIN.md).
  *
  * HOW A REQUEST GETS HERE: vercel.json rewrites /api/account/<action> to
  * /api/account?action=<action>, ahead of its catch-all rules. A plain file
@@ -15,20 +19,21 @@
  * the same handlers at the same paths.
  *
  * Environment (server-side only, NO VITE_ prefix): SUPABASE_URL,
- * SUPABASE_SERVICE_ROLE_KEY, and FIREBASE_SERVICE_ACCOUNT for staff-token.
+ * SUPABASE_SERVICE_ROLE_KEY.
  */
 
 import { handleRegister } from '../customerRegistration.js';
 import { handleMyHorecaPrices } from '../horecaPrices.js';
+import { handleMe, handleSaveProfile } from '../accountServer.js';
 
 type Reply = { status: number; body: unknown };
 const ACTIONS: Record<string, (body: unknown) => Promise<Reply>> = {
   register: (b) => handleRegister(b),
   // Stage 4: the caller's own HoReCa rates, from Supabase.
   'horeca-prices': (b) => handleMyHorecaPrices(b),
-  // Loaded only when called: the staff module pulls in firebase-admin, and
-  // registration must keep working even if that package cannot load here.
-  'staff-token': async (b) => (await import('../staffPhoneAuth.js')).handleStaffToken(b),
+  // Stage 5: the caller's own account, and saving it, from Supabase.
+  me: (b) => handleMe(b),
+  profile: (b) => handleSaveProfile(b),
 };
 
 /** The action from the rewrite's ?action=, or the URL's last part as a fallback. */

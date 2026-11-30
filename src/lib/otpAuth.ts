@@ -35,8 +35,8 @@
  */
 
 import { supabase } from './supabase';
-import { auth, useAuth, type AppUser, type Address } from './firebase';
-import { signInWithCustomToken } from 'firebase/auth';
+import { useAuth, type AppUser, type Address } from './firebase';
+import { fetchMe } from './account';
 import { claimAuth, releaseAuth, ownedByOther } from './authSession';
 
 /**
@@ -129,18 +129,17 @@ export async function verifyOtp(phone: string, code: string): Promise<'signed-in
 
   if (error) throw new OtpError(humanise(error.message, error.status));
 
-  // Staff first. A staff member signs in by phone into their OWN account --
-  // the Firebase one the Admin Portal needs -- not into a customer account,
-  // even if a stray customer row shares the number.
-  const staff = await tryStaffSignIn();
-  if (staff === 'signed-in') return 'signed-in';
-  if (staff === 'staff-unavailable') {
-    await client().auth.signOut().catch(() => {});
-    throw new NoAccountError(
-      "Phone sign-in for staff isn't switched on yet. Please sign in with your email below."
-    );
+  // Staff first. A staff member signs in by phone into their OWN account, not
+  // into a customer account, even if a stray customer row shares the number.
+  // The server decides from the database (firebaseAuth.ts, Stage 5): this
+  // phone is one staff member's, and the code was entered just now.
+  const me = await fetchMe();
+  if (me.user && me.user.role !== 'customer') {
+    claimAuth('supabase');
+    useAuth.getState().setUser(me.user);
+    return 'signed-in';
   }
-  if (staff === 'shared') {
+  if (me.shared) {
     await client().auth.signOut().catch(() => {});
     throw new NoAccountError(
       'This number is on more than one staff account. Please sign in with your email below.'
@@ -168,55 +167,6 @@ export async function verifyOtp(phone: string, code: string): Promise<'signed-in
   return 'signed-in';
 }
 
-/**
- * If this phone belongs to exactly ONE staff account, swap the fresh Supabase
- * session for that account's Firebase session. The server decides, from the
- * database, and only for a code entered in the last few minutes (see
- * staffPhoneAuth.ts). Nothing here trusts the browser about who is staff.
- *
- * Returns 'not-staff' for everyone else -- including when the server is not
- * set up or cannot be reached -- so a customer's sign-in never depends on it.
- */
-async function tryStaffSignIn(): Promise<'signed-in' | 'shared' | 'staff-unavailable' | 'not-staff'> {
-  const { data } = await client().auth.getSession();
-  const accessToken = data.session?.access_token;
-  if (!accessToken) return 'not-staff';
-
-  let res: Response;
-  try {
-    res = await fetch('/api/account/staff-token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ accessToken }),
-    });
-  } catch {
-    return 'not-staff';
-  }
-  if (res.status === 409) return 'shared';
-  if (res.status === 503) {
-    const b = (await res.json().catch(() => ({}))) as { error?: string };
-    if (b.error === 'staff-unavailable') return 'staff-unavailable';
-  }
-  if (!res.ok) return 'not-staff';
-
-  const { customToken } = (await res.json().catch(() => ({}))) as { customToken?: string };
-  if (!customToken) return 'not-staff';
-
-  try {
-    await signInWithCustomToken(auth, customToken);
-  } catch (err) {
-    console.warn('[OTP] staff Firebase sign-in failed:', err instanceof Error ? err.message : String(err));
-    await client().auth.signOut().catch(() => {});
-    // NoAccountError, not OtpError: the code WAS right, so this must not be
-    // counted against the customer's attempts.
-    throw new NoAccountError('Could not sign you in as staff just now. Please sign in with your email below.');
-  }
-  // Firebase owns this browser now. Claim it BEFORE ending the phone session,
-  // or the Supabase sign-out would clear the staff member just signed in.
-  claimAuth('firebase');
-  await client().auth.signOut().catch(() => {});
-  return 'signed-in';
-}
 
 export class RegistrationError extends OtpError {
   constructor(message: string, public fields: { name?: string; email?: string } = {}) { super(message); }
@@ -441,7 +391,24 @@ if (supabase) {
     if (event === 'TOKEN_REFRESHED') return;
 
     if (session?.user) {
-      const appUser = await loadAppUser();
+      // A set-password link signs in only to set the password. It is never an
+      // account session: the set-password page uses it, then signs out.
+      if (event === 'PASSWORD_RECOVERY' || (typeof window !== 'undefined' && window.location.pathname === '/set-password')) {
+        useAuth.getState().setLoading(false);
+        return;
+      }
+      // Customers read their own row; staff and the HoReCa account come from
+      // the server, which applies the staff sign-in rules (firebaseAuth.ts).
+      let appUser = await loadAppUser();
+      if (!appUser) {
+        const me = await fetchMe();
+        if (me.expired) {
+          // A staff WhatsApp session past its 12 hours: end it cleanly.
+          await client().auth.signOut().catch(() => {});
+          return;
+        }
+        appUser = me.user;
+      }
       if (appUser) {
         claimAuth('supabase');
         useAuth.getState().setUser(appUser);
@@ -477,9 +444,35 @@ export async function refreshOtpUser(): Promise<void> {
   if (!supabase) return;
   const { data } = await supabase.auth.getSession();
   if (!data.session) return;
-  const appUser = await loadAppUser();
+  const appUser = (await loadAppUser()) ?? (await fetchMe()).user;
   if (appUser) {
     claimAuth('supabase');
     useAuth.getState().setUser(appUser);
   }
+}
+
+/**
+ * Staff (and the HoReCa account) sign in with email and password.
+ *
+ * Their login and password come from a one-time set-password link
+ * (scripts/staffSetPasswordLinks.ts, then the /set-password page). The server
+ * decides which account a password login is (firebaseAuth.ts); a login linked
+ * to nothing is signed straight back out.
+ */
+export async function signInStaffWithPassword(email: string, password: string): Promise<AppUser> {
+  const { error } = await client().auth.signInWithPassword({ email: email.trim().toLowerCase(), password });
+  if (error) {
+    console.warn('[STAFF SIGN-IN] Supabase:', error.status, error.message);
+    if (error.status === 429) throw new OtpError('Too many attempts. Please wait a minute and try again.');
+    // Never says whether the email exists.
+    throw new OtpError('That email and password do not match. If you have not set a password yet, ask an admin for a set-password link.');
+  }
+  const me = await fetchMe();
+  if (!me.user) {
+    await client().auth.signOut().catch(() => {});
+    throw new NoAccountError('This login is not linked to a staff account. Ask an admin to check it.');
+  }
+  claimAuth('supabase');
+  useAuth.getState().setUser(me.user);
+  return me.user;
 }

@@ -15,7 +15,7 @@
  * undefined to leave a field alone, null to clear it.
  */
 
-import { auth } from './firebase';
+import { getCallerToken } from './callerToken';
 import { readApiJson } from './apiJson';
 import type { Product } from '../store/useCart';
 
@@ -33,9 +33,9 @@ export interface WriteResult {
 const CHUNK = 500;
 
 async function idToken(): Promise<string> {
-  const user = auth.currentUser;
-  if (!user) throw new Error('You are signed out. Sign in again and retry.');
-  return user.getIdToken();
+  const { token } = await getCallerToken();
+  if (!token) throw new Error('You are signed out. Sign in again and retry.');
+  return token;
 }
 
 async function send(body: Record<string, unknown>): Promise<WriteResult> {

@@ -61,28 +61,70 @@ function issuerOf(token: string): 'firebase' | 'supabase' | 'unknown' {
 }
 
 /**
- * A Supabase caller's storefront uid.
+ * A Supabase caller's storefront uid (Stage 5 of removing Firebase,
+ * STAGE5_STAFF_SIGNIN.md).
  *
- * Two steps, and both matter:
+ * Supabase says whose token it is (GET /auth/v1/user); we never decide identity
+ * from the token's own claims. Then HOW the session was made decides which
+ * account it may act as, read from the `amr` claim of that same, now
+ * validated, token:
  *
- *   1. Ask Supabase whose token this is (GET /auth/v1/user). Validation is
- *      Supabase's, not ours -- the same stance the Firebase branch takes with
- *      Google. We never read the token's own claims to decide identity.
- *   2. Map that auth.users id to web_users.id through auth_user_id, which the
- *      login trigger set. Orders, addresses and points are all keyed on
- *      web_users.id, so this is what the rest of the server needs.
+ *   password   The web_users row linked to this login (auth_user_id), any
+ *              role. Staff and the HoReCa account sign in this way; their
+ *              login is created and linked by scripts/staffSetPasswordLinks.ts.
  *
- * Step 2 returning nothing is a real state, not an error: a session whose
- * number matched several accounts (the owner's own staff number) is linked to
- * none of them deliberately. It is "not signed in" as far as the storefront is
- * concerned, which is also what RLS would conclude.
+ *   otp        A WhatsApp code proves the phone. If that phone belongs to
+ *              exactly ONE live staff account (admin, horeca_admin, horeca),
+ *              the session is that account -- but only for STAFF_PHONE_HOURS
+ *              after the code was entered, so an old phone session cannot keep
+ *              admin rights, or gain them when a number is later added to a
+ *              staff row. A number shared by several staff accounts is refused
+ *              outright. Otherwise it is the CUSTOMER row linked to the login.
+ *
+ *   anything else (a set-password link, a magic link)
+ *              Customer rows only. A set-password session must not act as staff.
+ *
+ * The phone rule is the one the old staffPhoneAuth.ts applied on 27 Nov 2026, chosen by
+ * the owner; this replaces its Firebase custom token with the Supabase session
+ * itself. The database keeps a WhatsApp session to customers in
+ * web_firebase_uid() (supabase_web_otp_customer_only.sql), so staff reach the
+ * data only through these server routes, never through row rules.
  */
+export const STAFF_PHONE_HOURS = 12;
+const CUSTOMER_ROLES = ['customer'];
+const STAFF_LIKE_ROLES = ['admin', 'horeca_admin', 'horeca'];
+
+/** The sign-in methods in a validated token, newest first, with their times. */
+export function sessionMethods(token: string): Array<{ method: string; at: number }> {
+  try {
+    const payload = JSON.parse(Buffer.from(token.split('.')[1] || '', 'base64url').toString('utf8'));
+    return (Array.isArray(payload?.amr) ? payload.amr : [])
+      .map((a: any) => ({ method: String(a?.method ?? ''), at: Number(a?.timestamp) || 0 }))
+      .sort((x: { at: number }, y: { at: number }) => y.at - x.at);
+  } catch {
+    return [];
+  }
+}
+
+const bare10 = (raw: unknown): string | null => {
+  let d = String(raw ?? '').replace(/\D/g, '');
+  if (d.length === 12 && d.startsWith('91')) d = d.slice(2);
+  if (d.length === 11 && d.startsWith('0')) d = d.slice(1);
+  return /^[6-9]\d{9}$/.test(d) ? d : null;
+};
+
+async function sbRows<T>(path: string): Promise<T[]> {
+  const r = await fetch(`${SB_URL()}/rest/v1/${path}`, { headers: { apikey: SB_KEY(), Authorization: `Bearer ${SB_KEY()}` } });
+  if (!r.ok) throw new Error(`${path.split('?')[0]} ${r.status} ${(await r.text().catch(() => '')).slice(0, 160)}`);
+  return (await r.json()) as T[];
+}
+
 async function lookupSupabaseCaller(token: string): Promise<CallerLookup> {
   if (!SB_URL() || !SB_KEY()) {
     return { uid: null, reason: 'SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY not set' };
   }
 
-  let authUserId: string | null = null;
+  let user: { id?: string; phone?: string | null } | null = null;
   try {
     const r = await fetch(`${SB_URL()}/auth/v1/user`, {
       headers: { apikey: SB_KEY(), Authorization: `Bearer ${token}` },
@@ -91,51 +133,53 @@ async function lookupSupabaseCaller(token: string): Promise<CallerLookup> {
       const body = await r.text().catch(() => '');
       return { uid: null, reason: `supabase auth ${r.status} ${body.slice(0, 160)}` };
     }
-    const body = (await r.json()) as { id?: string };
-    authUserId = body?.id ?? null;
+    user = (await r.json()) as { id?: string; phone?: string | null };
   } catch (err) {
-    // Same reasoning as the Firebase branch: a network failure is not evidence
-    // that the customer is signed out, but there is still no safe way on.
-    return {
-      uid: null,
-      reason: `supabase auth unreachable: ${err instanceof Error ? err.message : String(err)}`,
-    };
+    // A network failure is not evidence that the caller is signed out, but
+    // there is still no safe way on.
+    return { uid: null, reason: `supabase auth unreachable: ${err instanceof Error ? err.message : String(err)}` };
   }
-
+  const authUserId = user?.id ?? null;
   if (!authUserId) return { uid: null, reason: 'supabase token carried no user id' };
 
+  const methods = sessionMethods(token);
+  const latest = methods[0]?.method ?? '';
+
   try {
-    // role=customer is the security boundary, not a filter for tidiness.
-    //
-    // A WhatsApp code proves possession of a phone and nothing more, so it may
-    // only ever act as a CUSTOMER. Linking already refuses staff accounts, but
-    // a role can change after the link is made -- on 26 Nov 2026 a customer
-    // account linked to a phone was promoted to admin by hand, and from then on
-    // that phone's WhatsApp code opened every admin endpoint here, no password
-    // involved. Staff authenticate through the Firebase branch above, with
-    // email and password. The database enforces the same rule in
-    // web_firebase_uid() (supabase_web_otp_customer_only.sql); this is the copy
-    // for the endpoints that read with the service role and so bypass RLS.
-    const r = await fetch(
-      `${SB_URL()}/rest/v1/web_users` +
-        `?select=id&auth_user_id=eq.${encodeURIComponent(authUserId)}` +
-        `&role=eq.customer&is_deleted=eq.false&limit=1`,
-      { headers: { apikey: SB_KEY(), Authorization: `Bearer ${SB_KEY()}` } }
-    );
-    if (!r.ok) {
-      const body = await r.text().catch(() => '');
-      return { uid: null, reason: `web_users lookup ${r.status} ${body.slice(0, 160)}` };
+    // Password: the account linked to this login, whatever its role.
+    if (latest === 'password') {
+      const rows = await sbRows<{ id: string }>(
+        `web_users?select=id&auth_user_id=eq.${encodeURIComponent(authUserId)}&is_deleted=eq.false&limit=1`);
+      return rows[0] ? { uid: rows[0].id } : { uid: null, reason: 'password login is not linked to an account' };
     }
-    const rows = (await r.json()) as Array<{ id?: string }>;
-    const uid = rows?.[0]?.id ?? null;
-    return uid
-      ? { uid }
-      : { uid: null, reason: `no live CUSTOMER row linked to auth user ${authUserId} (staff must sign in with email)` };
+
+    // WhatsApp code: staff if the phone is one staff member's, else customer.
+    if (latest === 'otp' || latest === 'sms') {
+      const phone = bare10(user?.phone);
+      if (phone) {
+        const staff = (await sbRows<{ id: string; phone: string | null }>(
+          `web_users?select=id,phone&is_deleted=eq.false&role=in.(${STAFF_LIKE_ROLES.join(',')})`))
+          .filter(r => bare10(r.phone) === phone);
+        if (staff.length > 1) return { uid: null, reason: 'this number is on more than one staff account' };
+        if (staff.length === 1) {
+          const ageHours = (Date.now() / 1000 - methods[0].at) / 3600;
+          if (!(ageHours >= -0.02 && ageHours <= STAFF_PHONE_HOURS)) {
+            return { uid: null, reason: `staff WhatsApp session older than ${STAFF_PHONE_HOURS} h; sign in again` };
+          }
+          return { uid: staff[0].id };
+        }
+      }
+    }
+
+    // Everyone else: a customer account linked to this login.
+    const rows = await sbRows<{ id: string }>(
+      `web_users?select=id&auth_user_id=eq.${encodeURIComponent(authUserId)}` +
+      `&role=in.(${CUSTOMER_ROLES.join(',')})&is_deleted=eq.false&limit=1`);
+    return rows[0]
+      ? { uid: rows[0].id }
+      : { uid: null, reason: `no live customer row linked to auth user ${authUserId}` };
   } catch (err) {
-    return {
-      uid: null,
-      reason: `web_users lookup failed: ${err instanceof Error ? err.message : String(err)}`,
-    };
+    return { uid: null, reason: `web_users lookup failed: ${err instanceof Error ? err.message : String(err)}` };
   }
 }
 

@@ -1,11 +1,11 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useCart, Product } from '../store/useCart';
 import { useAuth } from '../lib/firebase';
-import { signIn, db, handleFirestoreError, OperationType, deleteUserAddress } from '../lib/firebase';
+import { handleFirestoreError, OperationType, deleteUserAddress } from '../lib/firebase';
+import { saveOwnProfile } from '../lib/account';
 import { createOrder } from '../lib/createOrder';
 import { saveProfileFields, saveAddresses } from '../lib/customerProfile';
 import { Trash2, Plus, Minus, ArrowLeft, ShoppingBag, Truck, Wallet, ShieldCheck, Info, Building2, ChevronRight, Loader2, Gift, Sparkles, Check } from 'lucide-react';
-import { doc, updateDoc } from 'firebase/firestore';
 import { useNavigate, Link } from 'react-router-dom';
 import { getCategoryImage } from '../lib/constants';
 import { useSettings } from '../store/useSettings';
@@ -686,36 +686,34 @@ export function Cart() {
       // either of them. The delivery contact belongs on the address row, which
       // saveAddresses writes.
       let profileSaved = false;
-      try {
-        // Customers are on Supabase; staff on Firebase fall through to the
-        // Firestore write that has always been here.
-        const handled = await saveProfileFields(user.uid, {
-          legacy_address: formattedAddress,
-        });
-
-        if (!handled) {
-          const userRef = doc(db, 'users', user.uid);
-          await updateDoc(userRef, {
-            address: formattedAddress,
-            phone: orderPhone,
-            addresses: finalAddresses,
-            points: newPoints,
-          });
-        }
-        profileSaved = true;
-      } catch (err) {
-        console.error("Failed to save user profile details", err);
-      }
-
-      // Its own try, so a failed profile write does not take the address book
-      // with it. These were one updateDoc under Firestore and could not come
-      // apart; as two calls they can, and the address the customer just typed
-      // at checkout is the more important of the two to keep.
       let addressesSaved = false;
-      try {
-        if (await saveAddresses(user.uid, finalAddresses)) addressesSaved = true;
-      } catch (err) {
-        console.error("Failed to save the address book", err);
+      if (user.role !== 'customer') {
+        // Staff and the HoReCa account (Stage 5): their own profile is saved
+        // through the server, because the row rules let a Supabase session act
+        // only as a customer. This used to write Firestore, points included;
+        // points are the server's alone now.
+        try {
+          await saveOwnProfile({ fields: { legacy_address: formattedAddress }, addresses: finalAddresses });
+          profileSaved = true;
+          addressesSaved = true;
+        } catch (err) {
+          console.error("Failed to save the account's address details", err);
+        }
+      } else {
+        try {
+          if (await saveProfileFields(user.uid, { legacy_address: formattedAddress })) profileSaved = true;
+        } catch (err) {
+          console.error("Failed to save user profile details", err);
+        }
+
+        // Its own try, so a failed profile write does not take the address book
+        // with it. The address the customer just typed at checkout is the more
+        // important of the two to keep.
+        try {
+          if (await saveAddresses(user.uid, finalAddresses)) addressesSaved = true;
+        } catch (err) {
+          console.error("Failed to save the address book", err);
+        }
       }
 
       // Points always: the server has already deducted them, so the local
@@ -1680,7 +1678,9 @@ export function Cart() {
                       triggerMinOrderWarning();
                       return;
                     }
-                    signIn();
+                    // The phone sign-in form, as the label says. This used to
+                    // open Google sign-in, which no customer account uses.
+                    window.dispatchEvent(new CustomEvent('open-auth-modal', { detail: { mode: 'login' } }));
                   }} 
                   disabled={(deliveryMethod === 'delivery' && !isDeliveryPincodeServiceable) || hasOutOfStockItems || hasInvalidRetailQuantity} 
                   className={`w-full py-3.5 text-xs uppercase font-black tracking-wider rounded-xl transition-all shadow-sm cursor-pointer ${(deliveryMethod === 'delivery' && !isDeliveryPincodeServiceable) || hasOutOfStockItems || hasInvalidRetailQuantity ? 'bg-muted text-muted-foreground cursor-not-allowed' : 'bg-primary text-white hover:bg-primary/90'}`}

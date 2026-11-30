@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { useAuth, auth, db, handleFirestoreError, OperationType, isQuotaError, AppUser } from '../lib/firebase';
-import { collection, query, getDocs, doc, updateDoc } from 'firebase/firestore';
+import { useAuth, handleFirestoreError, OperationType, isQuotaError, AppUser } from '../lib/firebase';
+import { listCustomers, setUserRole } from '../lib/account';
 // Stage 2: every catalogue write goes through the server, straight to Supabase.
 import { upsertProducts, patchProducts, patchProduct, deleteProducts, writeSetting, newClientProductId } from '../lib/catalogueWrite';
 import { fetchCatalogue } from '../lib/catalogue';
@@ -194,7 +194,7 @@ export function AdminDashboard() {
     }
   }, [location.pathname, user?.role, navigate]);
   
-  const [diagError, setDiagError] = useState<any | null>(null);
+  const [staffSigningIn, setStaffSigningIn] = useState(false);
   const [orders, setOrders] = useState<any[]>([]);
   const [customers, setCustomers] = useState<AppUser[]>([]);
   const [loadingCustomers, setLoadingCustomers] = useState(false);
@@ -227,42 +227,25 @@ export function AdminDashboard() {
     };
   }, [products.length]);
 
+  // Stage 5: the customer list and roles come from Supabase web_users, through
+  // the staff-only server routes (accountServer.ts). This used to read
+  // Firestore `users`, and promoted a fixed list of emails -- and any email
+  // starting "admin@" -- to admin as a side effect of opening the list.
   const fetchCustomers = async () => {
     setLoadingCustomers(true);
     try {
-      const q = query(collection(db, 'users'));
-      const snapshot = await getDocs(q);
-      import('../lib/cacheManager').then(m => m.trackFirestoreRead('users', snapshot.docs.length)).catch(() => {});
-      const adminEmails = ['freshnlocalco@gmail.com', 'mohitswami855@gmail.com', 'freshnlocal2@gmail.com'];
-      
-      let usersData = snapshot.docs.map(docSnap => {
-        const data = docSnap.data();
-        const email = (data.email || '').toLowerCase().trim();
-        const isSuperAdmin = adminEmails.includes(email) || email.startsWith('admin@');
-        const role = isSuperAdmin ? 'admin' : (data.role || 'customer');
-        
-        if (isSuperAdmin && data.role !== 'admin') {
-          updateDoc(doc(db, 'users', docSnap.id), { role: 'admin' }).catch(() => {});
-        }
-        
-        return { uid: docSnap.id, ...data, role } as AppUser;
-      });
-      
-      const roleOrder = { admin: 0, horeca: 1, customer: 2 };
+      const usersData = await listCustomers();
+      const roleOrder = { admin: 0, horeca_admin: 0, horeca: 1, customer: 2 };
       usersData.sort((a, b) => {
         const roleA = roleOrder[a.role as keyof typeof roleOrder] ?? 2;
         const roleB = roleOrder[b.role as keyof typeof roleOrder] ?? 2;
         if (roleA !== roleB) return roleA - roleB;
-        
-        const timeA = a.createdAt || 0;
-        const timeB = b.createdAt || 0;
-        return timeB - timeA; // newest first
+        return (b.createdAt || 0) - (a.createdAt || 0); // newest first
       });
-      
       setCustomers(usersData);
     } catch (error) {
       console.error('Error fetching customers:', error);
-      toast.error('Failed to load customers');
+      toast.error(error instanceof Error ? error.message : 'Failed to load customers');
     } finally {
       setLoadingCustomers(false);
     }
@@ -274,14 +257,19 @@ export function AdminDashboard() {
     }
   }, [activeTab]);
 
+  // Admins only (the server enforces it; the buttons are hidden for others).
+  // Making someone an admin hands them the whole dashboard, so it asks first.
   const handleSetRole = async (customerUser: AppUser, newRole: 'customer' | 'horeca' | 'admin') => {
+    if (newRole === 'admin' && !window.confirm(
+      `Make ${customerUser.displayName || customerUser.email || 'this account'} an ADMIN?\n\nThey will be able to change products, prices, orders, customers and roles.`
+    )) return;
     try {
-      await updateDoc(doc(db, 'users', customerUser.uid), { role: newRole });
-      setCustomers(customers.map(c => c.uid === customerUser.uid ? { ...c, role: newRole } : c));
-      toast.success(`User role updated to ${newRole.toUpperCase()}`);
+      const saved = await setUserRole(customerUser.uid, newRole);
+      setCustomers(prev => prev.map(c => c.uid === customerUser.uid ? { ...c, role: saved.role } : c));
+      toast.success(`User role updated to ${saved.role.toUpperCase()}`);
     } catch (error) {
       console.error('Error updating role:', error);
-      toast.error('Failed to update role');
+      toast.error(error instanceof Error ? error.message : 'Failed to update role');
     }
   };
 
@@ -1442,172 +1430,43 @@ export function AdminDashboard() {
           <p className="text-xs text-muted-foreground mt-2">Please log in to access the control desk.</p>
         </div>
         
+        {/* Stage 5: staff sign in to Supabase (STAGE5_STAFF_SIGNIN.md). This
+            screen used to create a new account when an email was not found,
+            and offered Google sign-in; both are gone. Staff logins are made by
+            an admin (scripts/staffSetPasswordLinks.ts). */}
         <form onSubmit={async (e) => {
           e.preventDefault();
           const target = e.target as typeof e.target & {
              email: { value: string };
              password: { value: string };
           };
-          const m = await import('../lib/firebase');
+          setStaffSigningIn(true);
           try {
-             await m.signInWithEmail(target.email.value, target.password.value);
+             const { signInStaffWithPassword } = await import('../lib/otpAuth');
+             await signInStaffWithPassword(target.email.value, target.password.value);
              toast.success("Login successful!");
           } catch (error: any) {
-             const errMsg = error?.code || error?.message || '';
-             
-             // First check if it's a wrong password for an existing account
-             if (errMsg === 'auth/wrong-password') {
-                 toast.error('Incorrect password. Please try again.');
-                 return;
-             }
-             
-             // If account doesn't exist, try to sign up
-             if (errMsg.includes('user-not-found') || errMsg === 'auth/user-not-found') {
-                 try {
-                     await m.signUpWithEmail(target.email.value, target.password.value, 'Admin');
-                     toast.success("Admin account created and logged in!");
-                 } catch (signUpErr: any) {
-                     toast.error(`Sign Up Error: ${signUpErr.message}`);
-                 }
-                 return;
-             }
-             
-             // If they use Google Sign In, Firebase throws invalid-credential if you try to use a password
-             if (errMsg.includes('invalid-credential') || errMsg.includes('auth/invalid-login-credentials')) {
-                 toast.error(`Invalid credentials. If this was a Google account, you cannot use a password.`);
-                 return;
-             }
-
-             console.error("Sign-in failed", error);
-             toast.error(`Sign In Error: ${error.message || 'Authentication failed'}`);
+             toast.error(error?.message || 'Sign-in failed. Please try again.');
+          } finally {
+             setStaffSigningIn(false);
           }
         }} className="space-y-3 mt-6">
            <div>
-             <label className="block text-[10px] font-bold uppercase tracking-widest mb-1">Admin Email</label>
-             <input required name="email" type="email" placeholder="admin@example.com" className="w-full border border-border px-3 py-2 bg-white outline-none text-xs rounded-lg focus:border-primary transition-colors" />
+             <label htmlFor="staff-email" className="block text-[10px] font-bold uppercase tracking-widest mb-1">Staff Email</label>
+             <input id="staff-email" required name="email" type="email" autoComplete="username" placeholder="name@example.com" className="w-full border border-border px-3 py-2 bg-white outline-none text-xs rounded-lg focus:border-primary transition-colors" />
            </div>
            <div>
-             <label className="block text-[10px] font-bold uppercase tracking-widest mb-1">Password</label>
-             <input required name="password" type="password" placeholder="••••••••" className="w-full border border-border px-3 py-2 bg-white outline-none text-xs rounded-lg focus:border-primary transition-colors" />
+             <label htmlFor="staff-password" className="block text-[10px] font-bold uppercase tracking-widest mb-1">Password</label>
+             <input id="staff-password" required name="password" type="password" autoComplete="current-password" placeholder="••••••••" className="w-full border border-border px-3 py-2 bg-white outline-none text-xs rounded-lg focus:border-primary transition-colors" />
            </div>
-           <button type="submit" className="slice-btn-primary w-full py-3 mt-2">Sign In with Credentials</button>
-           <p className="text-[9px] text-center text-muted-foreground uppercase tracking-widest mt-2">
-             New Admin? Sign up using the Profile icon in the top right.
+           <button type="submit" disabled={staffSigningIn} className="slice-btn-primary w-full py-3 mt-2 disabled:opacity-60">
+             {staffSigningIn ? 'Signing in…' : 'Sign In'}
+           </button>
+           <p className="text-[10px] text-center text-muted-foreground mt-2 leading-relaxed">
+             No password yet, or forgotten it? Ask an admin for a one-time set-password link.
+             Staff whose phone is on their account can also sign in with a WhatsApp code from the profile icon at the top right.
            </p>
         </form>
-
-        <div className="relative flex py-2 items-center">
-            <div className="flex-grow border-t border-border"></div>
-            <span className="flex-shrink mx-4 text-[10px] text-muted-foreground font-bold tracking-widest uppercase">Or</span>
-            <div className="flex-grow border-t border-border"></div>
-        </div>
-
-        {typeof window !== 'undefined' && window.self !== window.top && (
-          <div className="bg-amber-50 border border-amber-200 p-3 sm:p-4 rounded-xl text-[11px] text-amber-800 leading-normal mb-4 font-semibold text-left">
-            <span className="font-black uppercase tracking-widest mb-1 text-[10px] text-amber-950 block">⚠️ Preview Iframe Warning</span>
-            Google Sign-In popups are restricted inside design preview frames by default browser privacy policies.
-            <div className="mt-2 space-y-1 text-amber-900">
-              <p>• <strong className="text-amber-950">Option 1:</strong> Use the "Admin Email" form above to sign in or register instantly.</p>
-              <p>• <strong className="text-amber-950">Option 2:</strong> Open the app in a new browser tab to use authentic Google Login.</p>
-            </div>
-          </div>
-        )}
-
-        {diagError && (
-          <div className="bg-amber-50 border border-amber-300 p-4 rounded-xl text-xs text-amber-900 leading-normal mb-6 font-medium text-left">
-            <div className="flex justify-between items-start mb-2">
-              <span className="font-extrabold text-amber-950 uppercase tracking-wider text-[9px] block">🔍 Sign-In Diagnostic Helper</span>
-              <button 
-                type="button" 
-                onClick={() => setDiagError(null)} 
-                className="text-amber-600 hover:text-amber-950 font-bold text-[10px] uppercase tracking-wide cursor-pointer"
-              >
-                Clear
-              </button>
-            </div>
-            
-            <p className="font-semibold text-red-700 mb-2">
-              Error code: <code className="bg-red-50 px-1 py-0.5 rounded border border-red-200 font-mono text-[10px]">{diagError.code || 'unknown'}</code>
-            </p>
-            <p className="text-[11px] text-amber-950 mb-3 leading-relaxed break-words">
-              {diagError.message}
-            </p>
-
-            <div className="border-t border-amber-200 pt-3 mt-3 space-y-3">
-              <span className="font-bold uppercase tracking-widest text-[9px] text-amber-950 block">Step-By-Step Solution:</span>
-              
-              {diagError.code === 'auth/unauthorized-domain' || String(diagError.code || '').includes('unauthorized-domain') || String(diagError.message || '').includes('unauthorized domain') ? (
-                <div className="space-y-2 text-[11px] text-amber-900 leading-relaxed">
-                  <p>
-                    Your current domain <strong className="bg-amber-100 px-1.5 py-0.5 text-amber-950 rounded font-mono select-all break-all">{typeof window !== 'undefined' ? window.location.hostname : 'this domain'}</strong> is not whitelisted by Firebase Auth.
-                  </p>
-                  <p className="font-bold">To fix this in 30 seconds:</p>
-                  <ol className="list-decimal list-inside space-y-1 ml-1 text-amber-950 font-medium">
-                    <li>Go to your <a href="https://console.firebase.google.com/" target="_blank" rel="noopener noreferrer" className="underline text-blue-700 font-bold hover:text-blue-900">Firebase Console</a></li>
-                    <li>Select project: <strong className="font-mono bg-white px-1 border">freshnlocal-4a420</strong></li>
-                    <li>Go to <strong className="font-sans">Authentication ➔ Settings ➔ Authorized domains</strong></li>
-                    <li>Click <strong className="font-sans">Add Domain</strong> and type or paste: <code className="bg-white px-1.5 py-0.5 border select-all font-mono text-[10px] text-amber-950 font-bold">{typeof window !== 'undefined' ? window.location.hostname : 'your-domain'}</code></li>
-                    <li>Make sure to also add <code className="bg-white px-1 border text-[10px] font-mono">freshnlocal.co</code> if you are testing on your production domain!</li>
-                  </ol>
-                </div>
-              ) : diagError.code === 'auth/operation-not-allowed' ? (
-                <div className="space-y-2 text-[11px] text-amber-900 leading-relaxed">
-                  <p>
-                    Google Sign-In is not enabled inside your Firebase project.
-                  </p>
-                  <p className="font-bold">To fix this:</p>
-                  <ol className="list-decimal list-inside space-y-1 ml-1 text-amber-950 font-medium">
-                    <li>Go to your <a href="https://console.firebase.google.com/" target="_blank" rel="noopener noreferrer" className="underline text-blue-700 font-bold">Firebase Console</a></li>
-                    <li>Go to <strong className="font-sans">Authentication ➔ Sign-in method</strong></li>
-                    <li>Click <strong className="font-sans">Add new provider</strong> (or edit existing) and select <strong className="font-sans">Google</strong></li>
-                    <li>Toggle the <strong className="font-bold">Enable</strong> switch, enter a support email, and click <strong className="font-bold">Save</strong></li>
-                  </ol>
-                </div>
-              ) : diagError.code === 'auth/popup-blocked' ? (
-                <div className="space-y-2 text-[11px] text-amber-900 leading-relaxed">
-                  <p>
-                    The browser blocked the authentication popup window.
-                  </p>
-                  <p className="font-bold">To fix this:</p>
-                  <ul className="list-disc list-inside space-y-1 ml-1 text-amber-950 font-medium">
-                    <li>Look at your browser's URL address bar for a blocked popup icon (looks like a key, 🚫 or a popup warning).</li>
-                    <li>Click it and select "Always allow popups from this site".</li>
-                    <li>Or, click "Open in new tab" in the top-right of your AI Studio workspace to log in without iframe blocks.</li>
-                  </ul>
-                </div>
-              ) : (
-                <div className="space-y-2 text-[11px] text-amber-900 leading-relaxed">
-                  <p className="font-bold">General Sign-In suggestions:</p>
-                  <ul className="list-disc list-inside space-y-1 ml-1 text-amber-950 font-medium">
-                    <li>If you are in Incognito / Private browsing, your browser may block cross-origin authentication. Try a standard window.</li>
-                    <li>You can always register a traditional account with any email/password instantly above instead!</li>
-                  </ul>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        <button 
-          onClick={async () => {
-             const m = await import('../lib/firebase');
-             try {
-               setDiagError(null);
-               await m.signIn();
-             } catch (error: any) {
-               console.error("Sign-in failed", error);
-               setDiagError(error);
-               if (error?.code === 'auth/unauthorized-domain' || error?.message?.includes('unauthorized domain')) {
-                 toast.error('Vercel Domain Not Authorized: Please add your URL to Firebase Console -> Authentication -> Settings -> Authorized domains.', { duration: 8000 });
-               } else {
-                 toast.error(`Sign In Error: ${error.message || 'Firebase block'}`);
-               }
-             }
-          }}
-          className="w-full py-3 bg-white text-foreground text-xs font-bold uppercase tracking-widest border border-border hover:bg-black/5 transition-colors rounded-lg flex justify-center items-center gap-2"
-        >
-          Sign In with Google
-        </button>
       </div>
     );
   }
@@ -6058,7 +5917,7 @@ export function AdminDashboard() {
                               >
                                 <Download className="w-3 h-3 text-emerald-600" /> Export Excel
                               </button>
-                              {customer.role !== 'admin' && (
+                              {user?.role === 'admin' && customer.uid !== user?.uid && customer.role !== 'admin' && (
                                 <button 
                                   onClick={() => handleSetRole(customer, 'admin')}
                                   className="text-[10px] font-bold uppercase tracking-widest px-2.5 py-1.5 rounded-lg bg-red-500/10 text-red-600 hover:bg-red-500/20 transition-colors"
@@ -6066,12 +5925,14 @@ export function AdminDashboard() {
                                   Make Admin
                                 </button>
                               )}
+                              {user?.role === 'admin' && customer.uid !== user?.uid && (
                               <button 
                                 onClick={() => handleSetRole(customer, customer.role === 'horeca' ? 'customer' : 'horeca')}
                                 className={`text-[10px] font-bold uppercase tracking-widest px-2.5 py-1.5 rounded-lg transition-colors ${customer.role === 'horeca' ? 'bg-muted text-foreground hover:bg-muted/80' : 'bg-primary/10 text-primary hover:bg-primary/20'}`}
                               >
                                 {customer.role === 'horeca' ? 'Revoke HoReCa' : 'Make HoReCa'}
                               </button>
+                              )}
                             </div>
                           </td>
                         </tr>

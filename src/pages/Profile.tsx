@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import { fetchMyOrders } from '../lib/orderHistory';
 import { useAuth, signOut, isQuotaError, deleteUserAddress, setDefaultUserAddress, deleteUserLegacyAddress, updateUserDisplayName, sendPasswordReset } from '../lib/firebase';
 import { notifySignOutSuccess, notifyPasswordResetSuccess, getHumanAuthErrorMessage } from '../lib/authNotifications';
-import { currentOwner } from '../lib/authSession';
 import { listSavedRecipes, deleteSavedRecipe } from '../lib/recipeStore';
 import { fetchProductById } from '../lib/catalogue';
 import { Package, ShieldAlert, Award, ChevronRight, ShoppingBag, Calendar, Activity, Key, LogOut, Heart, Trash2, ChefHat, Building2, RotateCcw, Pencil, Check, X, User, Lock, Mail, ArrowRight, ShieldCheck, Loader2 } from 'lucide-react';
@@ -49,8 +48,8 @@ export function Profile() {
       setResetSentSuccess(true);
       notifyPasswordResetSuccess(emailToUse);
     } catch (err: any) {
-      const msg = getHumanAuthErrorMessage(err);
-      toast.error(msg);
+      // Since Stage 5 this says to ask an admin for a set-password link.
+      toast.error(err instanceof Error && err.message ? err.message : getHumanAuthErrorMessage(err));
     } finally {
       setIsSendingReset(false);
     }
@@ -568,7 +567,9 @@ export function Profile() {
                 them a reset link and render the sentence as "...reset link to ."
                 with an empty bold tag where the address should be, behind a
                 button that was permanently disabled. */}
-            {currentOwner() === 'supabase' ? (
+            {/* Stage 5: everyone signs in with Supabase now, so the role decides
+                which card applies, not the sign-in provider. */}
+            {user?.role === 'customer' ? (
             <div className="bg-background p-3.5 rounded-xl border border-border space-y-2 text-left">
               <div className="flex items-center justify-between">
                 <span className="flex items-center gap-2 font-bold text-xs uppercase text-foreground">
@@ -594,26 +595,10 @@ export function Profile() {
                 </span>
               </div>
               <p className="text-[10px] text-muted-foreground leading-relaxed normal-case">
-                Need to reset or change your password? Click below to send a secure password reset link to <b className="text-foreground">{user?.email}</b>.
+                You sign in with <b className="text-foreground">{user?.email}</b> and your password
+                {user?.phone ? ', or with a WhatsApp code to your number on file' : ''}.
+                To set a new password, ask an admin for a one-time set-password link.
               </p>
-              <button
-                type="button"
-                onClick={() => handleSendResetEmail(undefined, user?.email)}
-                disabled={isSendingReset || !user?.email}
-                className="w-full py-2 px-3 bg-secondary hover:bg-secondary/80 border border-border hover:border-primary/40 rounded-lg text-xs font-bold text-foreground transition-all flex items-center justify-center gap-2 cursor-pointer shadow-2xs disabled:opacity-50"
-              >
-                {isSendingReset ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Sending Reset Link...</span>
-                  </>
-                ) : (
-                  <>
-                    <Mail className="w-3.5 h-3.5 text-primary" />
-                    <span>Send Password Reset Email</span>
-                  </>
-                )}
-              </button>
             </div>
             )}
 
