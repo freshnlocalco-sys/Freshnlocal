@@ -22,9 +22,15 @@
  *      awarded the order's points and Supabase has not, that flag is carried
  *      too, so points are never paid twice.
  *
+ *   3. Restores the 256 orders cleared from Supabase on 29 Oct (asked for by
+ *      the owner on 30 Nov, so the dashboard keeps its full history): the
+ *      order and its lines come back with Firestore's status, total, points
+ *      and items, in one write per order. One still pending or confirmed in
+ *      Firestore is listed, not restored, for the same ERP reason as above.
+ *
  * WHAT IT NEVER DOES
- *   Touch orders deleted in Supabase (the 29 Oct clear-out was deliberate),
- *   delete anything, change lines or totals of an order already in Supabase,
+ *   Restore test orders or the few deleted one by one on purpose, delete
+ *   anything, change lines or totals of an order that is live in Supabase,
  *   or send email.
  *
  * Dry run by default. Signs in to Firestore as staff (password asked in the
@@ -43,7 +49,7 @@ for (const l of readFileSync('.env', 'utf8').split('\n')) {
   const m = l.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/i);
   if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2].trim().replace(/^["']|["']$/g, '');
 }
-const { mirrorOrderToSupabase, patchLiveOrder, supabaseConfigured } = await import('../erpMirror.ts');
+const { mirrorOrderToSupabase, patchLiveOrder, replaceOrderLines, supabaseConfigured, num, iso } = await import('../erpMirror.ts');
 if (!supabaseConfigured()) { console.error('SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be in .env.'); process.exit(1); }
 
 const SB_URL = process.env.SUPABASE_URL!.replace(/\/$/, '');
@@ -61,16 +67,20 @@ const ERP_IMPORTS = new Set(['pending', 'confirmed']);
 const label = (o: { id: string; orderNumber?: unknown }) => `${o.orderNumber ?? '(no number)'} ${o.id}`;
 
 const firestore = (await readCollectionAsStaff('orders')) as Array<{ id: string } & Record<string, any>>;
-const sr = await fetch(`${SB_URL}/rest/v1/web_orders?select=id,status,is_deleted,points_awarded&limit=10000`, {
+const sr = await fetch(`${SB_URL}/rest/v1/web_orders?select=id,status,is_deleted,deleted_by,points_awarded&limit=10000`, {
   headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}` },
 });
 if (!sr.ok) { console.error(`Supabase said ${sr.status} reading web_orders.`); process.exit(1); }
-const supa = new Map((await sr.json() as Array<{ id: string; status: string; is_deleted: boolean; points_awarded: boolean }>).map(r => [r.id, r]));
+const supa = new Map((await sr.json() as Array<{ id: string; status: string; is_deleted: boolean; deleted_by: string | null; points_awarded: boolean }>).map(r => [r.id, r]));
 
 const toCopy: typeof firestore = [];
 const heldErp: string[] = [];
 const statusMoves: Array<{ o: typeof firestore[number]; from: string; to: string; points: boolean }> = [];
 const conflicts: string[] = [];
+/** Orders cleared from Supabase on 29 Oct that the owner asked (30 Nov) to bring back as history. */
+const CLEARED_29_OCT = 'Admin (website orders cleared 29 Oct)';
+const toRestore: typeof firestore = [];
+const heldRestore: string[] = [];
 
 for (const o of firestore) {
   const s = supa.get(o.id);
@@ -80,7 +90,15 @@ for (const o of firestore) {
     else toCopy.push(o);
     continue;
   }
-  if (s.is_deleted) continue;
+  if (s.is_deleted) {
+    // Only the 29 Oct clear-out comes back. Test orders and the few deleted
+    // one by one on purpose stay deleted.
+    if (String(s.deleted_by ?? '').startsWith(CLEARED_29_OCT)) {
+      if (ERP_IMPORTS.has(fsStatus)) heldRestore.push(`${label(o)}  status=${fsStatus}`);
+      else toRestore.push(o);
+    }
+    continue;
+  }
   if (DECIDED[o.id] && s.status !== DECIDED[o.id]) {
     statusMoves.push({ o, from: s.status, to: DECIDED[o.id], points: false });
     continue;
@@ -104,6 +122,16 @@ if (heldErp.length) {
 }
 console.log(`\nStatus to move forward in Supabase: ${statusMoves.length}`);
 for (const m of statusMoves) console.log(`   ${label(m.o)}  ${m.from} -> ${m.to}${m.points ? '  (+ points already awarded)' : ''}`);
+console.log(`\nHistory to restore (cleared 29 Oct, finished in Firestore): ${toRestore.length}`);
+{
+  const byStatus: Record<string, number> = {};
+  for (const o of toRestore) byStatus[String(o.status)] = (byStatus[String(o.status)] || 0) + 1;
+  console.log(`   by status: ${Object.entries(byStatus).sort().map(([k, v]) => `${k}: ${v}`).join(', ')}`);
+}
+if (heldRestore.length) {
+  console.log(`\nNOT restored, would go to the ERP packing floor (pending/confirmed in Firestore): ${heldRestore.length}`);
+  for (const h of heldRestore) console.log(`   ${h}`);
+}
 if (conflicts.length) {
   console.log(`\nLeft alone, needs a person: ${conflicts.length}`);
   for (const c of conflicts) console.log(`   ${c}`);
@@ -123,5 +151,44 @@ for (const m of statusMoves) {
   try { if (await patchLiveOrder(m.o.id, fields)) moved++; else failed.push(`${label(m.o)}: no live row`); }
   catch (err) { failed.push(`${label(m.o)}: ${(err as Error).message.slice(0, 160)}`); }
 }
-console.log(`\nApplied. Copied ${copied}/${toCopy.length}; statuses moved ${moved}/${statusMoves.length}.`);
+// Restore the 29 Oct history. One PATCH un-deletes the order AND sets its
+// Firestore status, total and points in the same write, so it is never live
+// in a state the ERP imports. erp_pushed_at / erp_order_number are left as
+// they are (12 of these did reach the ERP before the clear-out). Then its
+// cleared lines are un-deleted and rewritten from Firestore, which is what the
+// live dashboard has been showing.
+let restored = 0;
+const sbHeaders = { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, 'Content-Type': 'application/json', Prefer: 'return=representation' };
+for (const o of toRestore) {
+  try {
+    const awarded = o.pointsAwarded === true;
+    const r = await fetch(
+      `${SB_URL}/rest/v1/web_orders?id=eq.${encodeURIComponent(o.id)}&is_deleted=eq.true&deleted_by=eq.${encodeURIComponent(CLEARED_29_OCT)}&select=id`,
+      {
+        method: 'PATCH',
+        headers: sbHeaders,
+        body: JSON.stringify({
+          is_deleted: false, deleted_on: null, deleted_by: null,
+          status: String(o.status),
+          total_amount: Math.max(0, num(o.totalAmount)),
+          discount: Math.max(0, num(o.discount)),
+          points_awarded: awarded,
+          points_awarded_at: awarded ? (iso(o.pointsAwardedAt) ?? iso(o.updatedAt) ?? iso(o.createdAt) ?? new Date().toISOString()) : null,
+          updated_at: new Date().toISOString(),
+        }),
+      }
+    );
+    if (!r.ok) throw new Error(`PATCH web_orders -> ${r.status} ${(await r.text()).slice(0, 160)}`);
+    if (((await r.json()) as unknown[]).length === 0) { failed.push(`${label(o)}: no cleared row to restore`); continue; }
+    const li = await fetch(
+      `${SB_URL}/rest/v1/web_order_items?order_id=eq.${encodeURIComponent(o.id)}&is_deleted=eq.true&deleted_by=eq.${encodeURIComponent(CLEARED_29_OCT)}`,
+      { method: 'PATCH', headers: { ...sbHeaders, Prefer: 'return=minimal' }, body: JSON.stringify({ is_deleted: false, deleted_on: null, deleted_by: null }) }
+    );
+    if (!li.ok) throw new Error(`PATCH web_order_items -> ${li.status}`);
+    await replaceOrderLines(o.id, o);
+    restored++;
+  } catch (err) { failed.push(`${label(o)}: ${(err as Error).message.slice(0, 160)}`); }
+}
+
+console.log(`\nApplied. Copied ${copied}/${toCopy.length}; statuses moved ${moved}/${statusMoves.length}; history restored ${restored}/${toRestore.length}.`);
 if (failed.length) { console.log(`Failed ${failed.length}:`); for (const f of failed) console.log(`   ${f}`); process.exitCode = 1; }
