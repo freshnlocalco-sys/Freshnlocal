@@ -7,23 +7,18 @@
  * in Supabase would disappear from the dashboard on release day, so this
  * finds those first.
  *
- * Firestore's rules only let staff list orders, so it needs a staff sign-in
- * token. Signed in as an admin on the local Vite site, in the browser console:
+ * Firestore's rules only let staff list orders, so it signs in as a staff
+ * member: it asks for the email and password you use on the live dashboard,
+ * in the terminal, with the password hidden (scripts/lib/firestoreAsStaff.ts).
  *
- *     const { auth } = await import('/src/lib/firebase.ts');
- *     copy(await auth.currentUser.getIdToken());
- *
- * then, within the hour the token lasts:
- *
- *     FIREBASE_ID_TOKEN=<paste> npx tsx scripts/reconcileOrders.ts
+ *     npx tsx scripts/reconcileOrders.ts
  *
  * Prints order numbers and counts only: no names, phones, emails or addresses.
  * Supabase is read with the service role key from .env.
  */
 
 import { readFileSync } from 'node:fs';
-import { firestoreDocsBase } from '../firebaseAuth.ts';
-import { docToObject } from '../orderMirror.ts';
+import { readCollectionAsStaff } from './lib/firestoreAsStaff.ts';
 
 const env: Record<string, string> = {};
 for (const l of readFileSync('.env', 'utf8').split('\n')) {
@@ -32,29 +27,12 @@ for (const l of readFileSync('.env', 'utf8').split('\n')) {
 }
 const SB_URL = (process.env.SUPABASE_URL || env.SUPABASE_URL || '').replace(/\/$/, '');
 const SB_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_ROLE_KEY || '';
-const TOKEN = (process.env.FIREBASE_ID_TOKEN || '').trim();
 
 if (!SB_URL || !SB_KEY) { console.error('SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be in .env.'); process.exit(1); }
-if (!TOKEN) { console.error('Set FIREBASE_ID_TOKEN to a staff sign-in token. See the top of this file.'); process.exit(1); }
 
 // --- Firestore, as the staff member -----------------------------------------------
 type FsOrder = { id: string; orderNumber?: string; status?: string; totalAmount?: number; createdAt?: number; items?: unknown[] };
-const firestore: FsOrder[] = [];
-let pageToken = '';
-do {
-  const url = `${firestoreDocsBase()}/orders?pageSize=300${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
-  const r = await fetch(url, { headers: { Authorization: `Bearer ${TOKEN}` } });
-  if (!r.ok) {
-    console.error(`Firestore said ${r.status}. An expired token (they last an hour) or a non-staff account is the usual cause.`);
-    process.exit(1);
-  }
-  const page = await r.json() as { documents?: any[]; nextPageToken?: string };
-  for (const d of page.documents ?? []) {
-    const o = docToObject(d);
-    firestore.push({ id: String(d.name).split('/').pop()!, ...o });
-  }
-  pageToken = page.nextPageToken ?? '';
-} while (pageToken);
+const firestore: FsOrder[] = (await readCollectionAsStaff('orders')) as FsOrder[];
 
 // --- Supabase ------------------------------------------------------------------------
 const sr = await fetch(`${SB_URL}/rest/v1/web_orders?select=id,order_number,status,total_amount,is_deleted,created_at,web_order_items(id)&limit=10000`, {

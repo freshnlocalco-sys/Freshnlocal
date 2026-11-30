@@ -10,21 +10,18 @@
  * missing rates or updates a rate to a NEWER Firestore value; it never deletes,
  * and never overwrites a Supabase rate that is as new or newer.
  *
- * Firestore's rules only let staff read these, so it needs a staff sign-in
- * token. Signed in as an admin on the local Vite site, in the browser console:
+ * Firestore's rules only let staff read these, so it signs in as a staff
+ * member: it asks for the email and password you use on the live dashboard,
+ * in the terminal, with the password hidden (scripts/lib/firestoreAsStaff.ts).
  *
- *     const { auth } = await import('/src/lib/firebase.ts');
- *     copy(await auth.currentUser.getIdToken());
- *
- *     FIREBASE_ID_TOKEN=<paste> npx tsx scripts/syncHorecaPricesFromFirestore.ts
- *     FIREBASE_ID_TOKEN=<paste> npx tsx scripts/syncHorecaPricesFromFirestore.ts --apply
+ *     npx tsx scripts/syncHorecaPricesFromFirestore.ts
+ *     npx tsx scripts/syncHorecaPricesFromFirestore.ts --apply
  *
  * Prints counts and product ids only: no customer names or emails.
  */
 
 import { readFileSync } from 'node:fs';
-import { firestoreDocsBase } from '../firebaseAuth.ts';
-import { docToObject } from '../orderMirror.ts';
+import { readCollectionAsStaff } from './lib/firestoreAsStaff.ts';
 import { normUnit } from '../horecaPrices.ts';
 import { parseUnitScale } from '../src/lib/horecaUtils.ts';
 
@@ -37,9 +34,7 @@ for (const l of readFileSync('.env', 'utf8').split('\n')) {
 }
 const SB_URL = (process.env.SUPABASE_URL || env.SUPABASE_URL || '').replace(/\/$/, '');
 const SB_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_ROLE_KEY || '';
-const TOKEN = (process.env.FIREBASE_ID_TOKEN || '').trim();
 if (!SB_URL || !SB_KEY) { console.error('SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be in .env.'); process.exit(1); }
-if (!TOKEN) { console.error('Set FIREBASE_ID_TOKEN to a staff sign-in token. See the top of this file.'); process.exit(1); }
 
 const H = { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, 'Content-Type': 'application/json' };
 async function sbAll<T>(path: string): Promise<T[]> {
@@ -54,16 +49,7 @@ async function sbAll<T>(path: string): Promise<T[]> {
 }
 
 // --- Firestore, as the staff member ----------------------------------------------------
-const docs: Array<Record<string, any>> = [];
-let pageToken = '';
-do {
-  const url = `${firestoreDocsBase()}/horecaPrices?pageSize=300${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
-  const r = await fetch(url, { headers: { Authorization: `Bearer ${TOKEN}` } });
-  if (!r.ok) { console.error(`Firestore said ${r.status}. An expired token (they last an hour) or a non-staff account is the usual cause.`); process.exit(1); }
-  const page = await r.json() as { documents?: any[]; nextPageToken?: string };
-  for (const d of page.documents ?? []) docs.push({ _id: String(d.name).split('/').pop(), ...docToObject(d) });
-  pageToken = page.nextPageToken ?? '';
-} while (pageToken);
+const docs: Array<Record<string, any>> = (await readCollectionAsStaff('horecaPrices')).map(({ id, ...rest }) => ({ _id: id, ...rest }));
 
 // --- Supabase -----------------------------------------------------------------------------
 const products = await sbAll<{ id: string }>('web_products?select=id');
