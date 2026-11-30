@@ -13,7 +13,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test catalogueWrite.test.ts orderAdmin.test.ts horecaPrices.test.ts imageUpload.test.ts accountServer.test.ts recoveryLink.test.ts money.test.ts emailTransport.test.ts"
+    "test": "tsx --test catalogueWrite.test.ts orderAdmin.test.ts horecaPrices.test.ts imageUpload.test.ts accountServer.test.ts recoveryLink.test.ts money.test.ts emailTransport.test.ts orderReceipt.test.ts"
   },
   "dependencies": {
     "@babel/parser": "^8.0.4",

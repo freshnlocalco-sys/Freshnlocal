@@ -5,8 +5,12 @@ import { handleFirestoreError, OperationType, useAuth, isQuotaError } from '../l
 import { Order, useCart, Product } from '../store/useCart';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { SEO } from '../components/SEO';
-import { Package, ArrowRight, Sparkles, HelpCircle, Activity, CheckCircle2, Clock, Truck, FileCheck, RefreshCw, RotateCcw, ShoppingBag, Building2 } from 'lucide-react';
+import { Package, ArrowRight, Sparkles, HelpCircle, Activity, CheckCircle2, Clock, Truck, FileCheck, RefreshCw, RotateCcw, ShoppingBag, Building2, ChevronDown, Download } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { downloadReceipt, receiptAvailable } from '../lib/orderReceipt';
+
+/** Finished orders start folded to their summary row; open ones start unfolded. */
+const FINISHED_STATUSES = new Set(['delivered', 'takeaway', 'cancelled']);
 
 const TIMELINE_STEPS = [
   { id: 'pending', label: 'Order Placed', desc: 'We received your order', icon: FileCheck },
@@ -125,7 +129,18 @@ export function Orders() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [reorderingId, setReorderingId] = useState<string | null>(null);
+  // Only the cards the customer has toggled; the rest follow their status.
+  const [openById, setOpenById] = useState<Record<string, boolean>>({});
   const { addItem } = useCart();
+
+  const handleReceipt = async (order: Order) => {
+    try {
+      await downloadReceipt(order);
+    } catch (err) {
+      console.error(err);
+      toast.error('Could not open the receipt. Please try again.');
+    }
+  };
   const navigate = useNavigate();
 
   const handleOrderAgain = async (order: Order) => {
@@ -269,11 +284,15 @@ export function Orders() {
         </div>
       ) : (
         <div className="space-y-8">
-          {orders.map((order) => (
+          {orders.map((order) => {
+            const isOpen = openById[order.id] ?? !FINISHED_STATUSES.has(order.status);
+            const detailsId = `order-details-${order.id}`;
+            const orderLabel = order.orderNumber || `#FNL-${order.id.slice(0, 8).toUpperCase()}`;
+            return (
             <div key={order.id} className="slice-card p-6 lg:p-8 space-y-6">
               
               {/* Header metrics */}
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 pb-6 border-b border-border font-sans">
+              <div className={`flex flex-col md:flex-row md:items-center justify-between gap-6 font-sans ${isOpen ? 'pb-6 border-b border-border' : ''}`}>
                 <div className="grid grid-cols-2 md:grid-cols-3 gap-6 text-[10px] uppercase font-extrabold text-muted-foreground">
                   <div className="space-y-1">
                     <span className="text-muted-foreground text-[8px] tracking-[0.15em] block font-black">LOG NUMBER</span>
@@ -318,7 +337,7 @@ export function Orders() {
                   )}
                 </div>
 
-                <div>
+                <div className="flex items-center justify-between md:justify-end gap-3">
                   <span className={`px-4.5 py-2.5 rounded-full text-[9px] font-black uppercase tracking-widest border ${
                     order.status === 'pending' ? 'bg-yellow-500/10 text-yellow-500 border-yellow-500/25' :
                     (order.status === 'processing' || order.status === 'confirmed') ? 'bg-blue-500/10 text-blue-500 border-blue-500/25' :
@@ -328,9 +347,22 @@ export function Orders() {
                   }`}>
                     {order.status}
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => setOpenById(prev => ({ ...prev, [order.id]: !isOpen }))}
+                    aria-expanded={isOpen}
+                    aria-controls={detailsId}
+                    aria-label={`${isOpen ? 'Hide' : 'Show'} details for order ${orderLabel}`}
+                    className="inline-flex items-center gap-1.5 min-h-11 px-3 rounded-full border border-border bg-background text-[9px] font-black uppercase tracking-widest text-foreground hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                  >
+                    {isOpen ? 'Hide' : 'Details'}
+                    <ChevronDown aria-hidden="true" className={`w-4 h-4 motion-safe:transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+                  </button>
                 </div>
               </div>
 
+              {isOpen && (
+              <div id={detailsId} className="space-y-6">
               <OrderTimeline order={order} />
 
               {/* Items List */}
@@ -390,7 +422,17 @@ export function Orders() {
                   </div>
                 )}
                 
-                <div className="flex justify-end pt-2">
+                <div className="flex flex-col sm:flex-row justify-end gap-3 pt-2">
+                  {receiptAvailable(order) && (
+                    <button
+                      type="button"
+                      onClick={() => handleReceipt(order)}
+                      className="w-full sm:w-auto px-6 py-3.5 rounded-full border border-border bg-background text-foreground text-[10px] font-black uppercase tracking-widest flex items-center justify-center gap-2 hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    >
+                      <Download aria-hidden="true" className="w-3.5 h-3.5" />
+                      Download Receipt
+                    </button>
+                  )}
                   <button 
                     onClick={() => handleOrderAgain(order)}
                     disabled={reorderingId === order.id}
@@ -410,9 +452,12 @@ export function Orders() {
                   </button>
                 </div>
               </div>
+              </div>
+              )}
 
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
