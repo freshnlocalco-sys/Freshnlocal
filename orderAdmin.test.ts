@@ -24,6 +24,8 @@ const line = (over: Record<string, unknown> = {}, qty = 2) => ({
 describe('parseAdminRequest', () => {
   test('list and since', () => {
     assert.deepEqual(parseAdminRequest({ op: 'list' }), { op: 'list' });
+    assert.deepEqual(parseAdminRequest({ op: 'list', compact: true }), { op: 'list', compact: true });
+    assert.deepEqual(parseAdminRequest({ op: 'list', compact: 'yes' }), { op: 'list' });
     assert.deepEqual(parseAdminRequest({ op: 'since', after: 5 }), { op: 'since', after: 5 });
     assert.ok('errors' in parseAdminRequest({ op: 'since', after: 'yesterday' }));
   });
@@ -197,6 +199,40 @@ describe('handleOrderAdmin', () => {
     assert.equal(o.confirmationEmailSent, false);
     assert.equal(o.shippingEmailStatus, null);
     assert.ok(calls.some(c => c.url.includes('is_deleted=eq.false')));
+    assert.equal(r.body.productInfo, undefined, 'the full shape is unchanged for a client that did not ask for compact');
+  });
+
+  test('compact list sends each product image once, and nothing else changes', async () => {
+    const full = await handleOrderAdmin({ op: 'list', idToken: 'good' });
+    const r = await handleOrderAdmin({ op: 'list', idToken: 'good', compact: true });
+    assert.equal(r.status, 200);
+    const line = r.body.orders[0].items[0];
+    assert.equal(line.product.imageUrl, undefined);
+    assert.equal(line.product.category, undefined);
+    assert.deepEqual(r.body.productInfo, { 'abc-1 kg': { imageUrl: 'https://img.invalid/a.jpg', category: 'Fruits' } });
+    // Putting productInfo back gives exactly the full reply.
+    const rebuilt = r.body.orders.map((o: any) => ({
+      ...o, items: o.items.map((l: any) => ({ ...l, product: { ...l.product, ...r.body.productInfo[l.product.id] } })),
+    }));
+    assert.deepEqual(rebuilt, full.body.orders);
+    assert.ok(r.timing?.includes('db;dur='), 'Server-Timing carries step durations');
+  });
+
+  test('a product table too big to read whole falls back to looking up the ordered products', async () => {
+    const stub = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/web_products?') && !url.includes('id=in.')) {
+        calls.push({ method: 'GET', url, body: undefined });
+        const many = Array.from({ length: 1000 }, (_, i) => ({ id: `p${i}`, image_url: null, category: null }));
+        return new Response(JSON.stringify(many), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return stub(input, init);
+    }) as typeof fetch;
+    const r = await handleOrderAdmin({ op: 'list', idToken: 'good' });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.orders[0].items[0].product.imageUrl, 'https://img.invalid/a.jpg');
+    assert.ok(calls.some(c => c.url.includes('/web_products?') && c.url.includes('id=in.')));
   });
 
   test('status: writes the status, sends no email while ORDER_EMAILS is off', async () => {

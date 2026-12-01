@@ -37,9 +37,27 @@ async function send<T>(body: Record<string, unknown>): Promise<T> {
 
 /** Every live order, newest first. */
 export async function listOrders(): Promise<AdminOrder[]> {
-  const r = await send<{ orders: AdminOrder[]; truncated?: boolean }>({ op: 'list' });
+  // compact: the server sends each product's image and category once, in
+  // productInfo, instead of on every order line (orderAdmin.ts opList). They
+  // are put back here, so every screen sees the same shape as before.
+  const r = await send<{
+    orders: AdminOrder[];
+    productInfo?: Record<string, { imageUrl: string; category: string }>;
+    truncated?: boolean;
+  }>({ op: 'list', compact: true });
   if (r.truncated) console.warn('[ORDER ADMIN] the order list was cut at the server limit; older orders are not shown.');
-  return r.orders ?? [];
+  const orders = r.orders ?? [];
+  const info = r.productInfo;
+  if (!info) return orders;
+  return orders.map(o => ({
+    ...o,
+    items: Array.isArray(o.items)
+      ? o.items.map((line: any) => {
+          const extra = line?.product ? info[String(line.product.id)] : undefined;
+          return extra ? { ...line, product: { ...line.product, ...extra } } : line;
+        })
+      : o.items,
+  }));
 }
 
 /** Orders created after `after` (epoch ms), oldest first, for the new-order alert. */
