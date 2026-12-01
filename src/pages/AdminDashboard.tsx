@@ -552,7 +552,8 @@ export function AdminDashboard() {
   // The review waiting on the delete confirmation, and whether the delete is in flight.
   const [reviewToDelete, setReviewToDelete] = useState<any | null>(null);
   const [deletingReview, setDeletingReview] = useState(false);
-  const [loading, setLoading] = useState(true);
+  // Bulk upload/update in progress. A section's own first load is firstLoadTab.
+  const [loading, setLoading] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const uploadedUrlsCache = useRef<Record<string, string>>({});
   const [lastUploadTiming, setLastUploadTiming] = useState<{
@@ -1314,24 +1315,53 @@ export function AdminDashboard() {
   const [draggedJuiceCat, setDraggedJuiceCat] = useState<number | null>(null);
   const [dragOverJuiceCat, setDragOverJuiceCat] = useState<number | null>(null);
 
+  // The loaders below key on who is signed in (uid + role), never on the `user`
+  // object itself. The auth store builds a fresh object for the same person on
+  // every Supabase sign-in event (including ones broadcast from other tabs),
+  // on points changes and on profile saves; keying on the object re-ran every
+  // fetch and blanked the screen each time.
+  const userId = user?.uid;
+  const userRole = user?.role;
+  const isStaffAdmin = userRole === 'admin' || userRole === 'horeca_admin';
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  // Sections that have loaded once for this person. Only their first load shows
+  // the full-screen spinner; later reloads refresh in place.
+  const loadedTabsRef = useRef<Set<string>>(new Set());
+  // The section whose first load is in flight. Kept apart from `loading`
+  // (which the bulk upload/update flows use) so a slow first load of one
+  // section never covers another section the admin has already moved to.
+  // Starts on the section the page opened on, so it shows the spinner rather
+  // than an empty list until that section's first load finishes.
+  const [firstLoadTab, setFirstLoadTab] = useState<string | null>(activeTab);
+
   useEffect(() => {
-    if (user?.role !== 'admin' && user?.role !== 'horeca_admin') return;
-    
-    // Always load orders and customers on mount so export modal and dropdowns have all parties
+    loadedTabsRef.current = new Set();
+    if (!isStaffAdmin) return;
+
+    // Load orders and customers once per sign-in so the export modal and
+    // dropdowns have all parties. The section loader below already fetches
+    // orders on Consignments and the effect above fetches customers on
+    // Customers, so skip whichever one it is about to load anyway.
     const loadInitialAdminData = async () => {
       try {
+        if (activeTabRef.current !== 'customers') fetchCustomers();
         // Supabase, through the staff-only order route (orderAdmin.ts).
-        setOrders(await listOrders());
-        fetchCustomers();
+        if (activeTabRef.current !== 'orders') setOrders(await listOrders());
       } catch (e) {
         console.error("Error loading initial admin data:", e);
       }
     };
     loadInitialAdminData();
+  }, [userId, isStaffAdmin]);
+
+  useEffect(() => {
+    if (!isStaffAdmin) return;
+    const tab = activeTab;
 
     async function fetchData() {
       try {
-        setLoading(true);
+        if (!loadedTabsRef.current.has(tab)) setFirstLoadTab(tab);
         if (activeTab === 'orders') {
           setOrders(await listOrders());
           
@@ -1400,6 +1430,7 @@ export function AdminDashboard() {
           const heroData = await fetchWebSetting('heroBanners');
           setHeroBanners(Array.isArray(heroData?.banners) ? heroData!.banners as any[] : []);
         }
+        loadedTabsRef.current.add(tab);
       } catch (error: any) {
         console.error("Dashboard failed to retrieve live data:", error);
         if (isQuotaError(error)) {
@@ -1408,11 +1439,13 @@ export function AdminDashboard() {
           toast.error(`Running in Offline/Sandbox mode: ${error.message || 'Firebase block bypassed'}`);
         }
       } finally {
-        setLoading(false);
+        // Clear only this section's spinner; another section may have started
+        // its own first load meanwhile.
+        setFirstLoadTab(current => (current === tab ? null : current));
       }
     }
     fetchData();
-  }, [user, activeTab]);
+  }, [userId, isStaffAdmin, activeTab]);
 
   if (authLoading) {
     return (
@@ -4339,7 +4372,7 @@ export function AdminDashboard() {
 
       <div className="flex-1 min-w-0 w-full max-w-[1700px] mx-auto p-3 sm:p-5 md:p-6 lg:p-8">
 
-      {loading ? (
+      {(loading || firstLoadTab === activeTab) ? (
         <div className="max-w-7xl mx-auto px-4 py-36 text-center text-muted-foreground font-mono text-xs uppercase tracking-widest flex flex-col items-center justify-center gap-4">
           <span className="w-8 h-8 rounded-full border-t-2 border-primary animate-spin"></span>
           ACCESSING DATABASES & SYNCHRONIZING SECURE TUNNELS...
