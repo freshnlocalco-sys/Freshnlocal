@@ -103,19 +103,40 @@ export const ORDER_SELECT = [
 /** The admin list also needs the email flags the dashboard shows and resets. */
 export const ADMIN_ORDER_SELECT = `${ORDER_SELECT},confirmation_email_sent,shipping_email_status,price_updated_email_pending`;
 
+/** Image and category per product id, as shapeOrders reads them. */
+export type ProductInfo = Map<string, { image_url: string | null; category: string | null }>;
+
+/** Supabase's default max-rows cap: a reply this long may have been cut short. */
+const SUPABASE_MAX_ROWS = 1000;
+
+/**
+ * Image and category of every product, in one small read that does not have
+ * to wait for the orders (the admin list fetches both at once). null when the
+ * table is too big to read whole in one reply; shapeOrders then falls back to
+ * looking up only the products the orders name, as before.
+ */
+export async function loadAllProductInfo(): Promise<ProductInfo | null> {
+  const rows = await get<Array<{ id: string; image_url: string | null; category: string | null }>>(
+    `web_products?select=id,image_url,category&limit=${SUPABASE_MAX_ROWS}`,
+  );
+  if (rows.length >= SUPABASE_MAX_ROWS) return null;
+  return new Map(rows.map(p => [p.id, { image_url: p.image_url, category: p.category }]));
+}
+
 /**
  * web_orders rows (with their web_order_items) in the nested shape Firestore
  * held and every order screen renders. Shared by the customer's history and
  * the admin dashboard's list (orderAdmin.ts), so an order looks the same to
- * both.
+ * both. `preloaded` skips the product lookup when the caller already read
+ * every product (loadAllProductInfo).
  */
-export async function shapeOrders(rows: OrderRow[]): Promise<Array<Record<string, any>>> {
+export async function shapeOrders(rows: OrderRow[], preloaded?: ProductInfo | null): Promise<Array<Record<string, any>>> {
   // Images and categories live on the product, not on the frozen order line,
   // so they are fetched once for every product the customer has ever ordered
   // rather than per line. A product since deleted simply has no image, which
   // is what the old Firestore orders did too when the snapshot lacked one.
-  const ids = [...new Set(rows.flatMap(o => (o.web_order_items ?? []).map(i => productIdFromSku(i.sku))).filter(Boolean))];
-  const byId = new Map<string, { image_url: string | null; category: string | null }>();
+  const ids = preloaded ? [] : [...new Set(rows.flatMap(o => (o.web_order_items ?? []).map(i => productIdFromSku(i.sku))).filter(Boolean))];
+  const byId: ProductInfo = preloaded ?? new Map();
   if (ids.length) {
     const list = ids.map(id => `"${id}"`).join(',');
     const products = await get<Array<{ id: string; image_url: string | null; category: string | null }>>(

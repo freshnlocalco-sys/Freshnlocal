@@ -47,12 +47,30 @@
 import type { Express } from 'express';
 import { lookupCaller } from './firebaseAuth.js';
 import { num, patchLiveOrder, replaceOrderLines } from './erpMirror.js';
-import { ADMIN_ORDER_SELECT, shapeOrders, type OrderRow } from './orderHistory.js';
+import { ADMIN_ORDER_SELECT, loadAllProductInfo, shapeOrders, type OrderRow } from './orderHistory.js';
 import {
   orderEmailsEnabled, sendCancellationEmailDirect, sendStatusUpdateEmailDirect,
 } from './emailTriggers.js';
 
-type Reply = { status: number; body: Record<string, any> };
+/**
+ * `timing` is a Server-Timing header value (step names and milliseconds only,
+ * never data), so the browser's network panel shows where a slow load went.
+ */
+type Reply = { status: number; body: Record<string, any>; timing?: string };
+
+/** Step timer for the Server-Timing header. */
+function stepTimer() {
+  const parts: string[] = [];
+  let last = performance.now();
+  return {
+    mark(name: string) {
+      const now = performance.now();
+      parts.push(`${name};dur=${Math.round(now - last)}`);
+      last = now;
+    },
+    header: () => parts.join(', '),
+  };
+}
 
 const SUPABASE_URL = () => (process.env.SUPABASE_URL || '').replace(/\/$/, '');
 const SERVICE_KEY = () => process.env.SUPABASE_SERVICE_ROLE_KEY || '';
@@ -88,7 +106,7 @@ export const MAX_LINES = 200;
 const LINE_PRODUCT_FIELDS = ['id', 'name', 'price', 'unit', 'imageUrl', 'category', 'originalPrice', 'packSize'] as const;
 
 export type AdminOp =
-  | { op: 'list' }
+  | { op: 'list'; compact?: true }
   | { op: 'since'; after: number }
   | { op: 'status'; orderId: string; status: string; pointsAwarded: boolean }
   | { op: 'lines'; orderId: string; items: Array<{ product: Record<string, unknown>; quantity: number }>; queueRatesEmail: boolean }
@@ -125,7 +143,7 @@ export function validateLine(raw: unknown, i: number): { line: { product: Record
 /** The request, checked. All-or-nothing: one bad line refuses the whole edit. */
 export function parseAdminRequest(raw: Record<string, any>): AdminOp | { errors: string[] } {
   const op = String(raw.op ?? '');
-  if (op === 'list') return { op };
+  if (op === 'list') return raw.compact === true ? { op, compact: true } : { op };
   if (op === 'since') {
     if (!finite(raw.after) || raw.after < 0) return { errors: ['after must be a time in milliseconds'] };
     return { op, after: raw.after };
@@ -220,10 +238,38 @@ async function sendDueEmail(orderId: string): Promise<boolean> {
 
 // --- operations ------------------------------------------------------------------
 
-async function opList(): Promise<Reply> {
-  const rows = await sbGet<OrderRow[]>(
-    `web_orders?select=${encodeURIComponent(ADMIN_ORDER_SELECT)}&is_deleted=eq.false&order=created_at.desc&limit=${MAX_LIST}`);
-  return { status: 200, body: { ok: true, orders: await shapeOrders(rows), truncated: rows.length >= MAX_LIST } };
+/**
+ * Every live order, newest first.
+ *
+ * The product images and categories are read at the same time as the orders
+ * rather than after them. With `compact`, each line's imageUrl and category
+ * are sent once per product in `productInfo` instead of on every line (they
+ * were about 40% of the reply); src/lib/orderAdmin.ts puts them back, so the
+ * dashboard sees the same shape. Opt-in, so a tab still on an older build gets
+ * the full shape it expects.
+ */
+async function opList(t: ReturnType<typeof stepTimer>, compact: boolean): Promise<Reply> {
+  const [rows, products] = await Promise.all([
+    sbGet<OrderRow[]>(
+      `web_orders?select=${encodeURIComponent(ADMIN_ORDER_SELECT)}&is_deleted=eq.false&order=created_at.desc&limit=${MAX_LIST}`),
+    loadAllProductInfo(),
+  ]);
+  t.mark('db');
+  const orders = await shapeOrders(rows, products);
+  t.mark('shape');
+  const truncated = rows.length >= MAX_LIST;
+  if (!compact) return { status: 200, body: { ok: true, orders, truncated } };
+
+  const productInfo: Record<string, { imageUrl: string; category: string }> = {};
+  const slim = orders.map(o => ({
+    ...o,
+    items: (o.items as Array<{ product: Record<string, any>; quantity: number }>).map(line => {
+      const { imageUrl, category, ...product } = line.product;
+      productInfo[String(product.id)] = { imageUrl, category };
+      return { ...line, product };
+    }),
+  }));
+  return { status: 200, body: { ok: true, orders: slim, productInfo, truncated } };
 }
 
 async function opSince(after: number): Promise<Reply> {
@@ -350,8 +396,10 @@ export async function handleOrderAdmin(rawBody: unknown): Promise<Reply> {
 
   // Who first, then what: a caller who may not touch orders learns nothing
   // about what a valid request looks like.
+  const t = stepTimer();
   const auth = await authorize(body.idToken);
   if ('status' in auth) return auth;
+  t.mark('auth');
 
   const parsed = parseAdminRequest(body);
   if ('errors' in parsed) {
@@ -361,7 +409,7 @@ export async function handleOrderAdmin(rawBody: unknown): Promise<Reply> {
   try {
     let reply: Reply;
     switch (parsed.op) {
-      case 'list': reply = await opList(); break;
+      case 'list': reply = { ...(await opList(t, parsed.compact === true)), timing: t.header() }; break;
       case 'since': reply = await opSince(parsed.after); break;
       case 'status': reply = await opStatus(parsed.orderId, parsed.status, parsed.pointsAwarded); break;
       case 'lines': reply = await opLines(parsed.orderId, parsed.items, parsed.queueRatesEmail); break;
@@ -392,7 +440,8 @@ export async function handleOrderAdmin(rawBody: unknown): Promise<Reply> {
 
 export function registerOrderAdmin(app: Express): void {
   app.post('/api/orders/admin', async (req, res) => {
-    const { status, body } = await handleOrderAdmin(req.body);
+    const { status, body, timing } = await handleOrderAdmin(req.body);
+    if (timing) res.setHeader('Server-Timing', timing);
     res.status(status).json(body);
   });
 }

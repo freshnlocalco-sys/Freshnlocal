@@ -32,7 +32,7 @@ import { handleOrderCreateRequest } from '../orderCreate.js';
 import { handleOrderHistoryRequest } from '../orderHistory.js';
 import { handleOrderMirrorRequest } from '../orderMirror.js';
 
-type Reply = { status: number; body: unknown };
+type Reply = { status: number; body: unknown; timing?: string };
 const ACTIONS: Record<string, (body: unknown) => Promise<Reply>> = {
   // Stage 3: the admin dashboard's orders, read and changed in Supabase.
   admin: (b) => handleOrderAdmin(b),
@@ -57,6 +57,8 @@ export default async function handler(req: any, res: any) {
   if (!run) return res.status(404).json({ error: 'Not Found' });
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method Not Allowed' });
 
-  const { status, body } = await run(req.body);
+  const { status, body, timing } = await run(req.body);
+  // Step names and milliseconds only (see orderAdmin.ts), never data.
+  if (timing) res.setHeader('Server-Timing', timing);
   return res.status(status).json(body);
 }
