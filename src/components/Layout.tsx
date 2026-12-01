@@ -490,7 +490,10 @@ export function Layout() {
 
       <main className="flex-1 flex flex-col">
         <div className="flex-1 flex flex-col">
-          <Outlet />
+          {/* Lazily loaded pages (App.tsx) show this while their script arrives. */}
+          <React.Suspense fallback={<div className="flex-1 flex items-center justify-center py-24"><div className="h-8 w-8 rounded-full border-2 border-primary/30 border-t-primary animate-spin" role="status" aria-label="Loading page" /></div>}>
+            <Outlet />
+          </React.Suspense>
         </div>
       </main>
 

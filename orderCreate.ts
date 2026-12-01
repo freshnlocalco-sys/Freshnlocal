@@ -38,6 +38,7 @@ import type { Express } from 'express';
 import { lookupCaller } from './firebaseAuth.js';
 import { mirrorOrderToSupabase, patchLiveOrder, supabaseConfigured } from './erpMirror.js';
 import { orderEmailsEnabled, sendOrderPlacedEmails } from './emailTriggers.js';
+import { notifyErpOfNewOrder } from './erpNotify.js';
 
 /** A Firestore-style id: 20 chars of [A-Za-z0-9]. */
 const ID_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
@@ -229,16 +230,28 @@ export async function handleOrderCreateRequest(rawBody: unknown): Promise<OrderC
       // Only once the order exists. Awaited so the reply carries a balance the
       // browser can trust, and so a failure is logged against this order rather
       // than surfacing minutes later with no context.
-      await redeemPoints(caller.uid, Number(order.pointsRedeemed ?? 0), orderNumber);
-
+      //
       // The confirmation and the shop's new-order notice, which the Firestore
       // poller used to send (emailTriggers.ts). Off unless ORDER_EMAILS=on.
       // Awaited, because a Vercel function can be frozen the moment it replies,
       // but bounded, so a slow mail server delays a checkout by seconds at most.
       // An email failure never fails the order.
-      if (orderEmailsEnabled()) {
-        await notifyOrderPlaced(orderId, caller.uid, { ...toWrite, orderNumber });
-      }
+      //
+      // And the ERP, so the order is on the packing floor now (erpNotify.ts).
+      //
+      // The three are independent, none of them throws, so they run side by
+      // side: the customer waits for the slowest one, not the sum. Until
+      // 1 Dec 2026 they ran one after another.
+      const postStarted = Date.now();
+      await Promise.all([
+        redeemPoints(caller.uid, Number(order.pointsRedeemed ?? 0), orderNumber),
+        orderEmailsEnabled()
+          ? notifyOrderPlaced(orderId, caller.uid, { ...toWrite, orderNumber }).catch(err =>
+              console.error(`[ORDER CREATE] ${orderNumber}: emails threw:`, err instanceof Error ? err.message : err))
+          : Promise.resolve(),
+        notifyErpOfNewOrder(orderNumber),
+      ]);
+      console.log(`[ORDER CREATE] ${orderNumber}: after-save steps took ${Date.now() - postStarted} ms`);
 
       return { status: 200, body: { ok: true, id: orderId, orderNumber, lines } };
     } catch (err) {

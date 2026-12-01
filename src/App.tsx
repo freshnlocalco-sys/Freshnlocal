@@ -1,27 +1,34 @@
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigationType } from 'react-router-dom';
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, lazy } from 'react';
 import { Toaster } from 'react-hot-toast';
 import { Layout } from './components/Layout';
 import { Home } from './pages/Home';
 import { Shop } from './pages/Shop';
 import { Cart } from './pages/Cart';
-import { AdminDashboard } from './pages/AdminDashboard';
-import { Profile } from './pages/Profile';
-import { SetPassword } from './pages/SetPassword';
-import { RecipeAI } from './pages/RecipeAI';
 import { ProductDetail } from './pages/ProductDetail';
-import { Orders } from './pages/Orders';
-import { About } from './pages/About';
-import { FNLJuice } from './pages/FNLJuice';
-import { Wishlist } from './pages/Wishlist';
-import { Returns } from './pages/Returns';
+
+// Pages a shopper rarely opens first are downloaded only when visited. Until
+// 1 Dec 2026 every visitor downloaded all of them -- the admin dashboard
+// included -- in one 2 MB script before the home page could draw. Home, Shop,
+// Product and Cart stay in the main bundle: they are the buying path.
+const named = <K extends string>(load: () => Promise<Record<K, React.ComponentType>>, name: K) =>
+  lazy(() => load().then(m => ({ default: m[name] })));
+const AdminDashboard = named(() => import('./pages/AdminDashboard'), 'AdminDashboard');
+const Profile = named(() => import('./pages/Profile'), 'Profile');
+const SetPassword = named(() => import('./pages/SetPassword'), 'SetPassword');
+const RecipeAI = named(() => import('./pages/RecipeAI'), 'RecipeAI');
+const Orders = named(() => import('./pages/Orders'), 'Orders');
+const About = named(() => import('./pages/About'), 'About');
+const FNLJuice = named(() => import('./pages/FNLJuice'), 'FNLJuice');
+const Wishlist = named(() => import('./pages/Wishlist'), 'Wishlist');
+const Returns = named(() => import('./pages/Returns'), 'Returns');
+const TestCart = named(() => import('./pages/TestCart'), 'TestCart');
 
 import { useSettings } from './store/useSettings';
 import { useProducts } from './store/useProducts';
 import { usePWA } from './store/usePWA';
 import { useCart } from './store/useCart';
 
-import { TestCart } from './pages/TestCart';
 
 function ScrollToTop() {
   const { pathname } = useLocation();
