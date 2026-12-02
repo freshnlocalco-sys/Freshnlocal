@@ -43,6 +43,14 @@ describe('parseAdminRequest', () => {
     assert.ok('errors' in parseAdminRequest({ op: 'status', orderId: 'a1', status: 'refunded' }));
     assert.ok('errors' in parseAdminRequest({ op: 'status', orderId: 'a1', status: 'Delivered' }));
   });
+  test('cancelReason: one line, capped, only with a cancel', () => {
+    const r = parseAdminRequest({ op: 'status', orderId: 'a1', status: 'cancelled', cancelReason: '  out of\nstock\t today  ' });
+    assert.equal((r as any).cancelReason, 'out of stock today');
+    assert.ok('errors' in parseAdminRequest({ op: 'status', orderId: 'a1', status: 'cancelled', cancelReason: 'x'.repeat(161) }));
+    assert.ok('errors' in parseAdminRequest({ op: 'status', orderId: 'a1', status: 'cancelled', cancelReason: 42 }));
+    assert.equal((parseAdminRequest({ op: 'status', orderId: 'a1', status: 'shipped', cancelReason: 'x' }) as any).cancelReason, undefined);
+    assert.equal((parseAdminRequest({ op: 'status', orderId: 'a1', status: 'cancelled' }) as any).cancelReason, undefined);
+  });
   test('pointsAwarded only when literally true', () => {
     const r = parseAdminRequest({ op: 'status', orderId: 'a1', status: 'delivered', pointsAwarded: 'yes' });
     assert.equal((r as any).pointsAwarded, false);
@@ -262,6 +270,31 @@ describe('handleOrderAdmin', () => {
     const patch = calls.find(c => c.method === 'PATCH');
     assert.equal(patch?.body.points_awarded, undefined, 'an awarded order is not re-stamped');
     assert.equal(order.points_awarded_at, first);
+  });
+
+  test('cancel with a reason: the reason is saved before the status', async () => {
+    const r = await handleOrderAdmin({ op: 'status', orderId: 'ORD1', status: 'cancelled', cancelReason: 'out of stock', idToken: 'good' });
+    assert.equal(r.status, 200);
+    assert.equal(order.status, 'cancelled');
+    assert.equal(order.cancel_reason, 'out of stock');
+    const patches = calls.filter(c => c.method === 'PATCH' && c.url.includes('/web_orders?'));
+    assert.equal(patches[0].body.cancel_reason, 'out of stock');
+    assert.ok(patches.findIndex(p => p.body.status === 'cancelled') > 0);
+    assert.ok(r.body.changed.includes('cancel_reason'));
+  });
+
+  test('cancel still works when the reason cannot be saved (column not added yet)', async () => {
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL, init: RequestInit = {}) => {
+      if (init.method === 'PATCH' && String(init.body).includes('cancel_reason')) {
+        return new Response(JSON.stringify({ message: 'column "cancel_reason" does not exist' }), { status: 400 });
+      }
+      return inner(input, init);
+    }) as typeof fetch;
+    const r = await handleOrderAdmin({ op: 'status', orderId: 'ORD1', status: 'cancelled', cancelReason: 'out of stock', idToken: 'good' });
+    assert.equal(r.status, 200);
+    assert.equal(order.status, 'cancelled');
+    assert.equal(order.cancel_reason, undefined);
   });
 
   test('status on a deleted or missing order is 404 and writes nothing', async () => {

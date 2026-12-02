@@ -71,8 +71,12 @@ export async function ordersSince(after: number): Promise<Array<{ id: string; or
  * done, so it is not offered for crediting again; the points themselves go
  * through awardOrderPoints first.
  */
-export async function setOrderStatus(orderId: string, status: string, opts: { pointsAwarded?: boolean } = {}) {
-  return send<{ order: AdminOrder; emailSent: boolean }>({ op: 'status', orderId, status, pointsAwarded: opts.pointsAwarded === true });
+export async function setOrderStatus(orderId: string, status: string, opts: { pointsAwarded?: boolean; cancelReason?: string } = {}) {
+  return send<{ order: AdminOrder; emailSent: boolean }>({
+    op: 'status', orderId, status, pointsAwarded: opts.pointsAwarded === true,
+    // Only with a cancel: it is the reason in the customer's WhatsApp message.
+    ...(status === 'cancelled' && opts.cancelReason ? { cancelReason: opts.cancelReason } : {}),
+  });
 }
 
 /**

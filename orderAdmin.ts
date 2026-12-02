@@ -47,6 +47,7 @@
 import type { Express } from 'express';
 import { lookupCaller } from './firebaseAuth.js';
 import { num, patchLiveOrder, replaceOrderLines } from './erpMirror.js';
+import { notifyErpOfOrderChange } from './erpNotify.js';
 import { ADMIN_ORDER_SELECT, loadAllProductInfo, shapeOrders, type OrderRow } from './orderHistory.js';
 import {
   orderEmailsEnabled, sendCancellationEmailDirect, sendStatusUpdateEmailDirect,
@@ -108,10 +109,23 @@ const LINE_PRODUCT_FIELDS = ['id', 'name', 'price', 'unit', 'imageUrl', 'categor
 export type AdminOp =
   | { op: 'list'; compact?: true }
   | { op: 'since'; after: number }
-  | { op: 'status'; orderId: string; status: string; pointsAwarded: boolean }
+  | { op: 'status'; orderId: string; status: string; pointsAwarded: boolean; cancelReason?: string }
   | { op: 'lines'; orderId: string; items: Array<{ product: Record<string, unknown>; quantity: number }>; queueRatesEmail: boolean }
   | { op: 'ratesEmail'; orderId: string }
   | { op: 'delete'; orderId: string };
+
+/**
+ * The reason the shop gives when it cancels an order. It goes into the
+ * customer's WhatsApp message (fnl_order_cancelled, {{3}}), and Meta refuses a
+ * variable with a new line, a tab or a run of spaces, so it is kept to one line.
+ * null = not acceptable; '' = nothing given.
+ */
+export const CANCEL_REASON_MAX = 160;
+export function cleanCancelReason(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > 1000) return null;
+  const s = raw.replace(/[\r\n\t\f\v]+/g, ' ').replace(/ {2,}/g, ' ').trim();
+  return s.length > CANCEL_REASON_MAX ? null : s;
+}
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const text = (v: unknown, max: number): v is string => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
@@ -156,6 +170,11 @@ export function parseAdminRequest(raw: Record<string, any>): AdminOp | { errors:
     const status = String(raw.status ?? '');
     if (!(ORDER_STATUSES as readonly string[]).includes(status)) {
       return { errors: [`status must be one of ${ORDER_STATUSES.join(', ')}`] };
+    }
+    if (status === 'cancelled' && raw.cancelReason != null && raw.cancelReason !== '') {
+      const reason = cleanCancelReason(raw.cancelReason);
+      if (reason === null) return { errors: [`cancelReason must be text of at most ${CANCEL_REASON_MAX} characters`] };
+      return { op, orderId, status, pointsAwarded: raw.pointsAwarded === true, ...(reason ? { cancelReason: reason } : {}) };
     }
     return { op, orderId, status, pointsAwarded: raw.pointsAwarded === true };
   }
@@ -287,9 +306,21 @@ async function opSince(after: number): Promise<Reply> {
   };
 }
 
-async function opStatus(orderId: string, status: string, pointsAwarded: boolean): Promise<Reply> {
+async function opStatus(orderId: string, status: string, pointsAwarded: boolean, cancelReason?: string): Promise<Reply> {
   const row = await loadRow(orderId);
   if (!row) return { status: 404, body: { error: 'No such order.' } };
+
+  // The reason first, so it is there when the "cancelled" WhatsApp message is
+  // read. Its own write: until supabase_order_messages.sql adds the column this
+  // fails, and cancelling must still work, just without a reason on record.
+  let reasonSaved = false;
+  if (status === 'cancelled' && cancelReason) {
+    try {
+      reasonSaved = await patchLiveOrder(orderId, { cancel_reason: cancelReason });
+    } catch (err) {
+      console.warn('[ORDER ADMIN] cancel reason not saved (has supabase_order_messages.sql been run?):', err instanceof Error ? err.message.slice(0, 200) : err);
+    }
+  }
 
   const now = new Date().toISOString();
   const fields: Record<string, unknown> = { status, updated_at: now };
@@ -307,6 +338,9 @@ async function opStatus(orderId: string, status: string, pointsAwarded: boolean)
 
   if (!(await patchLiveOrder(orderId, fields))) return { status: 404, body: { error: 'No such order.' } };
   const emailSent = await sendDueEmail(orderId);
+  if (reasonSaved) changed.push('cancel_reason');
+  // A cancel queues the customer's WhatsApp message; ask the ERP to send it now.
+  if (status === 'cancelled' && row.status !== 'cancelled') await notifyErpOfOrderChange(`cancel ${orderId}`);
   return { status: 200, body: { ok: true, order: await loadShaped(orderId), emailSent, changed } };
 }
 
@@ -411,7 +445,7 @@ export async function handleOrderAdmin(rawBody: unknown): Promise<Reply> {
     switch (parsed.op) {
       case 'list': reply = { ...(await opList(t, parsed.compact === true)), timing: t.header() }; break;
       case 'since': reply = await opSince(parsed.after); break;
-      case 'status': reply = await opStatus(parsed.orderId, parsed.status, parsed.pointsAwarded); break;
+      case 'status': reply = await opStatus(parsed.orderId, parsed.status, parsed.pointsAwarded, parsed.cancelReason); break;
       case 'lines': reply = await opLines(parsed.orderId, parsed.items, parsed.queueRatesEmail); break;
       case 'ratesEmail': reply = await opRatesEmail(parsed.orderId); break;
       case 'delete': reply = await opDelete(parsed.orderId, auth.uid); break;
