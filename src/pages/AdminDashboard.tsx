@@ -606,6 +606,12 @@ export function AdminDashboard() {
   const [editingProdCat, setEditingProdCat] = useState<{ oldName: string; newName: string } | null>(null);
   const [juiceCatToDelete, setJuiceCatToDelete] = useState<{ id: string; name: string } | null>(null);
   const [orderToDelete, setOrderToDelete] = useState<string | null>(null);
+  // Cancelling an order asks why: the reason goes into the customer's WhatsApp
+  // "cancelled" message (fnl_order_cancelled). See cancelOrderWithReason.
+  const [cancelPrompt, setCancelPrompt] = useState<{ orderId: string; orderNumber: string } | null>(null);
+  const [cancelReasonText, setCancelReasonText] = useState('');
+  const [cancellingOrder, setCancellingOrder] = useState(false);
+  const cancelReturnFocus = useRef<HTMLElement | null>(null);
   const [orderProductSearch, setOrderProductSearch] = useState('');
 
   // Filters for orders
@@ -2232,7 +2238,40 @@ export function AdminDashboard() {
     }
   };
 
+  // Every status change comes through here. A cancel first asks for the reason
+  // (the dialog below); everything else is saved at once, as before.
   const handleUpdateOrderStatus = async (orderId: string, status: string) => {
+    const current = orders.find(o => o.id === orderId);
+    if (status === 'cancelled' && current?.status !== 'cancelled') {
+      cancelReturnFocus.current = (document.activeElement as HTMLElement) ?? null;
+      setCancelReasonText('');
+      setCancelPrompt({ orderId, orderNumber: current?.orderNumber || `FNL-${orderId.slice(0, 8).toUpperCase()}` });
+      return;
+    }
+    await applyOrderStatus(orderId, status);
+  };
+
+  const closeCancelPrompt = () => {
+    if (cancellingOrder) return;
+    setCancelPrompt(null);
+    cancelReturnFocus.current?.focus?.();
+  };
+
+  const cancelOrderWithReason = async () => {
+    if (!cancelPrompt || cancellingOrder) return;
+    const reason = cancelReasonText.replace(/\s+/g, ' ').trim();
+    if (!reason) return;
+    setCancellingOrder(true);
+    try {
+      await applyOrderStatus(cancelPrompt.orderId, 'cancelled', reason);
+    } finally {
+      setCancellingOrder(false);
+      setCancelPrompt(null);
+      cancelReturnFocus.current?.focus?.();
+    }
+  };
+
+  const applyOrderStatus = async (orderId: string, status: string, cancelReason?: string) => {
     try {
       const order = orders.find(o => o.id === orderId);
 
@@ -2290,6 +2329,7 @@ export function AdminDashboard() {
 
       const { order: saved, emailSent } = await setOrderStatus(orderId, status, {
         pointsAwarded: orderUpdates.pointsAwarded === true,
+        cancelReason,
       });
 
       if (status === 'confirmed' && order) {
@@ -6757,7 +6797,8 @@ export function AdminDashboard() {
                   value={selectedOrder.status}
                   onChange={(e) => {
                     handleUpdateOrderStatus(selectedOrder.id, e.target.value);
-                    setSelectedOrder(prev => prev ? { ...prev, status: e.target.value } : null);
+                    // A cancel waits for its reason in the dialog; do not show it as done yet.
+                    if (e.target.value !== 'cancelled') setSelectedOrder(prev => prev ? { ...prev, status: e.target.value } : null);
                   }}
                   className="appearance-none border border-border rounded-lg px-2.5 py-1.5 text-[10px] sm:text-xs bg-white font-extrabold uppercase tracking-widest text-foreground cursor-pointer shadow-sm focus:border-primary outline-none pr-8 bg-[url('data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%2300b853%22%20stroke-width%3D%223%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpolyline%20points%3D%226%209%2012%2015%2018%209%22%3E%3C%2Fpolyline%3E%3C%2Fsvg%3E')] bg-[length:12px_12px] bg-[right_10px_center] bg-no-repeat"
                 >
@@ -7262,6 +7303,84 @@ export function AdminDashboard() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Cancel an order: asks for the reason the customer will be told. */}
+      {cancelPrompt && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4"
+          onKeyDown={(e) => { if (e.key === 'Escape') closeCancelPrompt(); }}
+        >
+          <div className="fixed inset-0 bg-background/80 backdrop-blur-sm" onClick={closeCancelPrompt} />
+          <form
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="cancel-order-title"
+            aria-describedby="cancel-order-body"
+            onSubmit={(e) => { e.preventDefault(); cancelOrderWithReason(); }}
+            className="bg-secondary border border-border rounded-2xl max-w-md w-full p-6 shadow-2xl relative z-10 animate-in fade-in zoom-in-95 duration-200"
+          >
+            <h3 id="cancel-order-title" className="text-lg font-black uppercase text-foreground">
+              Cancel order {cancelPrompt.orderNumber}?
+            </h3>
+            <p id="cancel-order-body" className="text-xs text-muted-foreground mt-2">
+              The order will be marked cancelled and will not be packed. The customer is told on WhatsApp, with the reason below.
+            </p>
+            <label htmlFor="cancel-order-reason" className="block text-[11px] font-extrabold uppercase tracking-widest text-foreground mt-4">
+              Reason for the customer
+            </label>
+            <input
+              id="cancel-order-reason"
+              autoFocus
+              required
+              maxLength={160}
+              value={cancelReasonText}
+              disabled={cancellingOrder}
+              onChange={(e) => setCancelReasonText(e.target.value)}
+              placeholder="e.g. the items you ordered are out of stock today"
+              aria-describedby="cancel-order-hint"
+              className="mt-1 w-full border border-border rounded-lg px-3 py-2 text-sm bg-white text-foreground focus:border-primary outline-none"
+            />
+            <p id="cancel-order-hint" className="text-[10px] text-muted-foreground mt-1">
+              One line, up to 160 characters. It reads after "Reason:".
+            </p>
+            <div className="flex flex-wrap gap-1.5 mt-2" aria-label="Common reasons">
+              {[
+                'the items you ordered are out of stock today',
+                'we cannot deliver to your area right now',
+                'we could not reach you to confirm the order',
+              ].map(r => (
+                <button
+                  key={r}
+                  type="button"
+                  disabled={cancellingOrder}
+                  onClick={() => setCancelReasonText(r)}
+                  className="px-2 py-1 border border-border rounded-lg text-[10px] text-foreground hover:bg-muted/10 cursor-pointer disabled:opacity-50"
+                >
+                  {r}
+                </button>
+              ))}
+            </div>
+            <div className="flex justify-end gap-3 mt-6">
+              <button
+                type="button"
+                disabled={cancellingOrder}
+                onClick={closeCancelPrompt}
+                className="px-4 py-2 border border-border rounded-xl text-[10px] font-extrabold uppercase tracking-widest text-muted-foreground hover:bg-muted/10 transition-all cursor-pointer disabled:opacity-50"
+              >
+                Keep order
+              </button>
+              <button
+                type="submit"
+                disabled={cancellingOrder || !cancelReasonText.trim()}
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-[10px] font-extrabold uppercase tracking-widest transition-all cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5"
+              >
+                <Ban className="w-3.5 h-3.5" aria-hidden="true" />
+                {cancellingOrder ? 'Cancelling…' : 'Cancel order'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
