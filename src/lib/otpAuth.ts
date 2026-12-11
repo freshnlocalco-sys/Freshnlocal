@@ -34,10 +34,12 @@
  * intentional, and it is why signing in as staff means using the staff form.
  */
 
+import { isAuthApiError, isAuthSessionMissingError } from '@supabase/supabase-js';
 import { supabase } from './supabase';
 import { useAuth, type AppUser, type Address } from './auth';
 import { fetchMe } from './account';
 import { claimAuth, releaseAuth, ownedByOther } from './authSession';
+import { checkAccount, createSessionSync, type CustomerRead } from './sessionSync';
 
 /**
  * E.164 with the plus, which is what Supabase Auth expects.
@@ -304,13 +306,31 @@ const toAddress = (r: Record<string, any>): Address => ({
  * is the honest answer: RLS would show that session nothing anyway.
  */
 async function loadAppUser(): Promise<AppUser | null> {
+  return (await readCustomer()).user ?? null;
+}
+
+/**
+ * loadAppUser, but saying when the read did not complete.
+ *
+ * `{ user: null }` is a definite "no finished customer account here".
+ * `{ failed: true }` is "could not find out" -- the request did not get
+ * through, or Supabase answered with an error. The session listener needs the
+ * difference (sessionSync.ts): treating the second as the first is what showed
+ * signed-in customers the login form.
+ */
+async function readCustomer(): Promise<CustomerRead> {
   const sb = supabase;
-  if (!sb) return null;
+  if (!sb) return { user: null };
 
   // Who the session says we are. Needed for the filter below.
-  const { data: auth } = await sb.auth.getUser();
+  const { data: auth, error: authError } = await sb.auth.getUser();
   const authUserId = auth?.user?.id;
-  if (!authUserId) return null;
+  if (!authUserId) {
+    // Supabase refusing the token, or there being no session, is an answer.
+    // Anything else (no reply, a 5xx) is not.
+    const definite = !authError || isAuthApiError(authError) || isAuthSessionMissingError(authError);
+    return definite ? { user: null } : { failed: true };
+  }
 
   // Filtered on auth_user_id rather than left to RLS.
   //
@@ -339,13 +359,13 @@ async function loadAppUser(): Promise<AppUser | null> {
 
   if (error) {
     console.warn('[OTP] could not read web_users for this session:', error.message);
-    return null;
+    return { failed: true };
   }
   const row = rows?.[0];
-  if (!row) return null;
+  if (!row) return { user: null };
   // Registration is compulsory: an account without a name or an email is not
   // finished, and is treated as not signed in until the form is completed.
-  if (!String(row.display_name ?? '').trim() || !String(row.email ?? '').trim()) return null;
+  if (!String(row.display_name ?? '').trim() || !String(row.email ?? '').trim()) return { user: null };
 
   let addresses: Address[] = [];
   const { data: addrRows, error: addrErr } = await sb
@@ -364,15 +384,17 @@ async function loadAppUser(): Promise<AppUser | null> {
   }
 
   return {
-    uid: String(row.id),
-    email: row.email || '',
-    displayName: row.display_name || '',
-    role: (row.role || 'customer') as AppUser['role'],
-    phone: row.phone ?? undefined,
-    address: row.legacy_address ?? undefined,
-    addresses,
-    points: Number(row.points) || 0,
-    createdAt: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
+    user: {
+      uid: String(row.id),
+      email: row.email || '',
+      displayName: row.display_name || '',
+      role: (row.role || 'customer') as AppUser['role'],
+      phone: row.phone ?? undefined,
+      address: row.legacy_address ?? undefined,
+      addresses,
+      points: Number(row.points) || 0,
+      createdAt: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
+    },
   };
 }
 
@@ -383,59 +405,66 @@ async function loadAppUser(): Promise<AppUser | null> {
  * only sign-in listener since Stage 5 (Firebase's is gone).
  */
 if (supabase) {
-  supabase.auth.onAuthStateChange(async (event, session) => {
-    // TOKEN_REFRESHED fires on a timer and carries no new identity. Re-reading
-    // the profile on every refresh would mean a query every hour per open tab
-    // for no change at all.
-    if (event === 'TOKEN_REFRESHED') return;
+  const sb = supabase;
 
-    if (session?.user) {
-      // A set-password link signs in only to set the password. It is never an
-      // account session: the set-password page uses it, then signs out.
-      if (event === 'PASSWORD_RECOVERY' || (typeof window !== 'undefined' && window.location.pathname === '/set-password')) {
-        useAuth.getState().setLoading(false);
-        return;
+  // The decisions live in sessionSync.ts, where they are tested offline. The
+  // one that matters: a check that could not be completed (no signal, a
+  // dropped request, Supabase erroring) is NOT a sign-out. The page keeps what
+  // it is showing and asks again. Only a definite answer clears the user.
+  const sync = createSessionSync({
+    getSession: async () => {
+      const { data, error } = await sb.auth.getSession();
+      // Supabase refusing the saved session is an answer: it is over. Anything
+      // else that left us without one (the renewal did not get through) is not.
+      const failed = !!error && !(isAuthApiError(error) || isAuthSessionMissingError(error));
+      return { session: data.session, failed };
+    },
+    // Customers read their own row; staff and the HoReCa account come from
+    // the server, which applies the staff sign-in rules (firebaseAuth.ts).
+    checkAccount: () => checkAccount({ readCustomer, fetchMe }),
+    hasUser: () => !!useAuth.getState().user,
+    signedIn: (appUser) => {
+      claimAuth('supabase');
+      useAuth.getState().setUser(appUser);
+    },
+    signedOut: () => {
+      releaseAuth('supabase');
+      if (!ownedByOther('supabase')) useAuth.getState().setUser(null);
+    },
+    noAccount: (event, session) => {
+      // A session with nothing behind it. Do not claim ownership and do not
+      // write a half-built user into the store.
+      if (!ownedByOther('supabase')) useAuth.getState().setUser(null);
+      // A verified phone that never finished registering (page closed, or
+      // reloaded, mid-form). Registration is compulsory, so reopen the form
+      // once on page load; PhoneOtpForm sees registrationPending() and goes
+      // straight to it.
+      if (event === 'INITIAL_SESSION' && session.user?.phone && !ownedByOther('supabase')) {
+        window.dispatchEvent(new CustomEvent('open-auth-modal', { detail: { mode: 'login' } }));
       }
-      // Customers read their own row; staff and the HoReCa account come from
-      // the server, which applies the staff sign-in rules (firebaseAuth.ts).
-      let appUser = await loadAppUser();
-      if (!appUser) {
-        const me = await fetchMe();
-        if (me.expired) {
-          // A staff WhatsApp session past its 12 hours: end it cleanly.
-          await client().auth.signOut().catch(() => {});
-          return;
-        }
-        appUser = me.user;
-      }
-      if (appUser) {
-        claimAuth('supabase');
-        useAuth.getState().setUser(appUser);
-      } else {
-        // A session with nothing behind it. Do not claim ownership and do not
-        // write a half-built user into the store; Firebase may legitimately own
-        // this browser (a staff member who also has a phone session lying
-        // around).
-        if (!ownedByOther('supabase')) useAuth.getState().setUser(null);
-        // A verified phone that never finished registering (page closed, or
-        // reloaded, mid-form). Registration is compulsory, so reopen the form
-        // once on page load; PhoneOtpForm sees registrationPending() and goes
-        // straight to it.
-        if (event === 'INITIAL_SESSION' && session.user.phone && !ownedByOther('supabase')) {
-          window.dispatchEvent(new CustomEvent('open-auth-modal', { detail: { mode: 'login' } }));
-        }
-      }
-      useAuth.getState().setLoading(false);
-      return;
-    }
-
-    // Signed out, or never signed in.
-    releaseAuth('supabase');
-    if (!ownedByOther('supabase')) {
-      useAuth.getState().setUser(null);
-      useAuth.getState().setLoading(false);
-    }
+    },
+    // A staff sign-in past its week (firebaseAuth.ts): end it cleanly.
+    endSession: async () => { await sb.auth.signOut().catch(() => {}); },
+    setLoading: (loading) => useAuth.getState().setLoading(loading),
+    // A set-password link signs in only to set the password. It is never an
+    // account session: the set-password page uses it, then signs out.
+    onSetPasswordPage: () => typeof window !== 'undefined' && window.location.pathname === '/set-password',
+    schedule: (fn, ms) => {
+      const id = setTimeout(fn, ms);
+      return () => clearTimeout(id);
+    },
   });
+
+  sb.auth.onAuthStateChange((event, session) => sync.onAuthEvent(event, session));
+
+  // The two moments a check that could not be completed is worth repeating at
+  // once: the connection coming back, and the tab coming back into view.
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', () => sync.recheckIfUnresolved());
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') sync.recheckIfUnresolved();
+    });
+  }
 }
 
 /** Re-read the profile after a change (points spent, address added). */

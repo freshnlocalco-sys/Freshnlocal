@@ -15,6 +15,7 @@
 import { supabase } from './supabase';
 import { readApiJson } from './apiJson';
 import type { AppUser, Address } from './auth';
+import { meReplyIsUnknown, type MeRead } from './sessionSync';
 
 async function token(): Promise<string | null> {
   if (!supabase) return null;
@@ -27,6 +28,9 @@ type Posted<T> = { ok: boolean; data?: T; status?: number; reason: string; code?
 async function post<T>(path: string, body: Record<string, unknown> = {}): Promise<Posted<T>> {
   const t = await token();
   if (!t) return { ok: false, reason: 'not signed in' };
+  // A request that never arrives throws here, as it always has: the sign-in
+  // forms rely on that, and sessionSync.checkAccount reads a throw as "could
+  // not check".
   const res = await fetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -46,13 +50,22 @@ async function post<T>(path: string, body: Record<string, unknown> = {}): Promis
 
 /**
  * The account behind the current Supabase session, whoever it is, or null.
- * `expired`: a staff WhatsApp session past its 12 hours. `shared`: a WhatsApp
- * code for a number that is on more than one staff account.
+ * `expired`: a staff sign-in (password or WhatsApp code) past its week. `shared`: a WhatsApp
+ * code for a number that is on more than one staff account. `unknown`: the
+ * check could not be completed, so `user: null` says nothing either way.
  */
-export async function fetchMe(): Promise<{ user: AppUser | null; expired?: boolean; shared?: boolean }> {
+export async function fetchMe(): Promise<MeRead> {
   const r = await post<{ user: AppUser }>('/api/account/me');
   if (r.ok && r.data) return { user: r.data.user };
-  return { user: null, expired: r.code === 'staff-session-expired', shared: r.code === 'staff-shared' };
+  return {
+    user: null,
+    expired: r.code === 'staff-session-expired',
+    shared: r.code === 'staff-shared',
+    // `unknown`: nobody actually answered the question (a server error, or
+    // no token to send because the session could not be loaded).
+    // Callers must not read that as "no account" -- see sessionSync.ts.
+    unknown: meReplyIsUnknown(r.status),
+  };
 }
 
 /**

@@ -79,6 +79,13 @@ const USER_COLS = 'id,email,display_name,role,phone,legacy_address,points,create
 async function caller(body: Record<string, any>): Promise<{ row: UserRow } | Reply> {
   const c = await lookupCaller(String(body.idToken ?? ''));
   if (!c.uid) {
+    // The check could not be made (Supabase unreachable or erroring). That is
+    // not "not signed in", and saying so made the browser sign a valid
+    // customer out on screen. Nobody is let in; they are told to try again.
+    if (c.transient) {
+      console.error('[ACCOUNT] could not check the caller:', c.reason);
+      return { status: 503, body: { error: 'Could not check your sign-in just now. Please try again.', code: 'DEPENDENCY_ERROR' } };
+    }
     // Two cases the sign-in form explains; everything else is "not signed in".
     const reason = c.reason?.includes('older than') ? 'staff-session-expired'
       : c.reason?.includes('more than one staff account') ? 'staff-shared' : undefined;

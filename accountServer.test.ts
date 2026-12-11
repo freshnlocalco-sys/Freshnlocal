@@ -9,7 +9,7 @@
 
 import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { sessionMethods, STAFF_PHONE_HOURS } from './firebaseAuth.ts';
+import { sessionMethods, STAFF_PHONE_HOURS, PASSWORD_HOURS } from './firebaseAuth.ts';
 import { handleMe, handleSaveProfile, handleCustomers, handleSetRole, parseProfile } from './accountServer.ts';
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -130,6 +130,53 @@ describe('account routes', () => {
     assert.equal(r.body.reason, 'staff-session-expired');
   });
 
+  // One week for both ways a staff member signs in (owner, 11 Dec 2026).
+  describe('staff sign-ins last one week', () => {
+    const days = (n: number) => now() - Math.round(n * 86400);
+
+    test('the limit is 7 days for a WhatsApp code and for a password', () => {
+      assert.equal(STAFF_PHONE_HOURS, 168);
+      assert.equal(PASSWORD_HOURS, 168);
+    });
+
+    test('a staff WhatsApp code entered 6 days ago still works (it was 12 hours)', async () => {
+      const r = await me(jwt('auth-phone-adm', [{ method: 'otp', timestamp: days(6) }]));
+      assert.equal(r.status, 200);
+      assert.equal(r.body.user.uid, 'adm1');
+    });
+
+    test('a password entered 6 days ago still works', async () => {
+      const r = await me(jwt('auth-adm1', [{ method: 'password', timestamp: days(6) }]));
+      assert.equal(r.status, 200);
+      assert.equal(r.body.user.uid, 'adm1');
+    });
+
+    test('a password entered 8 days ago is refused, with the code the page ends the session on', async () => {
+      const r = await me(jwt('auth-adm1', [{ method: 'password', timestamp: days(8) }]));
+      assert.equal(r.status, 401);
+      assert.equal(r.body.reason, 'staff-session-expired');
+      assert.equal(r.body.user, undefined);
+    });
+
+    test('a password sign-in with no time on it is refused, not treated as fresh', async () => {
+      const r = await me(jwt('auth-adm1', [{ method: 'password', timestamp: 0 }]));
+      assert.equal(r.status, 401);
+    });
+
+    test('an expired password sign-in reaches no staff route', async () => {
+      const old = jwt('auth-adm1', [{ method: 'password', timestamp: days(8) }]);
+      assert.equal((await handleCustomers({ idToken: old })).status, 401);
+      assert.equal((await handleSetRole({ idToken: old, userId: 'cus1', role: 'horeca' })).status, 401);
+      assert.equal(users.find(u => u.id === 'cus1')!.role, 'customer');
+    });
+
+    test('customers are not on the clock: a code entered 60 days ago is still the customer', async () => {
+      const r = await me(jwt('auth-cus1', [{ method: 'otp', timestamp: days(60) }]));
+      assert.equal(r.status, 200);
+      assert.equal(r.body.user.uid, 'cus1');
+    });
+  });
+
   test('a number on more than one staff account is refused, not guessed', async () => {
     const r = await me(jwt('auth-prom', [{ method: 'otp', timestamp: now() }]));
     assert.equal(r.status, 401);
@@ -140,6 +187,54 @@ describe('account routes', () => {
     const r = await me(jwt('auth-cus1', [{ method: 'otp', timestamp: now() - 86400 * 30 }]));
     assert.equal(r.status, 200);
     assert.equal(r.body.user.uid, 'cus1');
+  });
+
+  // "Could not check" must not be reported as "not signed in": the browser
+  // acts on a 401 by signing the customer out on screen (sessionSync.ts).
+  describe('when Supabase cannot be asked', () => {
+    const cus = () => jwt('auth-cus1', [{ method: 'otp', timestamp: now() - 86400 }]);
+    /** Replace the answer for requests whose URL matches, leaving the rest to the stub. */
+    const failing = (match: (url: string) => boolean, reply: () => Response | Promise<Response>) => {
+      const stub = globalThis.fetch;
+      globalThis.fetch = (async (input: string | URL, init?: RequestInit) =>
+        match(String(input)) ? reply() : stub(input, init)) as typeof fetch;
+    };
+
+    test('Supabase Auth answers 503: the reply is 503, not 401', async () => {
+      failing(u => u.endsWith('/auth/v1/user'), () => new Response('upstream unavailable', { status: 503 }));
+      const r = await me(cus());
+      assert.equal(r.status, 503);
+      assert.equal(r.body.code, 'DEPENDENCY_ERROR');
+      assert.equal(r.body.user, undefined);
+    });
+
+    test('Supabase Auth cannot be reached at all: 503', async () => {
+      failing(u => u.endsWith('/auth/v1/user'), () => { throw new TypeError('fetch failed'); });
+      assert.equal((await me(cus())).status, 503);
+    });
+
+    test('Supabase Auth rate-limits us: 503', async () => {
+      failing(u => u.endsWith('/auth/v1/user'), () => new Response('{}', { status: 429 }));
+      assert.equal((await me(cus())).status, 503);
+    });
+
+    test('the account lookup fails: 503', async () => {
+      failing(u => u.includes('/web_users'), () => new Response('boom', { status: 500 }));
+      assert.equal((await me(cus())).status, 503);
+    });
+
+    test('Supabase REFUSING the token is still 401, and still lets nobody in', async () => {
+      const r = await me(jwt('nobody-known', [{ method: 'otp', timestamp: now() }]));
+      assert.equal(r.status, 401);
+      assert.equal(r.body.user, undefined);
+    });
+
+    test('a failed check never lets a staff route through', async () => {
+      failing(u => u.endsWith('/auth/v1/user'), () => new Response('upstream unavailable', { status: 503 }));
+      const r = await handleCustomers({ idToken: jwt('auth-adm1', [{ method: 'password', timestamp: now() }]) });
+      assert.equal(r.status, 503);
+      assert.equal(r.body.customers, undefined);
+    });
   });
 
   test('a set-password (recovery) session never acts as staff', async () => {
