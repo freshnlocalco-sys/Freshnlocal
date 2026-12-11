@@ -679,7 +679,7 @@ Dashboard uploads go to the public bucket `web-images` through a staff-only sign
 
 # Stage 5: staff sign in to Supabase (built 30 Nov 2026, not released)
 
-Staff and the HoReCa account sign in to Supabase with email + password (logins made by `scripts/staffSetPasswordLinks.ts`), or with a WhatsApp code for a phone that is one staff member's, valid 12 hours. Roles come only from web_users; the client-side `admin@` auto-admin rule, Google sign-in and self sign-up are gone, and the built site no longer contains Firebase. Details, threat model and release steps in **STAGE5_STAFF_SIGNIN.md**. Releasing it needs the owner's go-ahead.
+Staff and the HoReCa account sign in to Supabase with email + password (logins made by `scripts/staffSetPasswordLinks.ts`), or with a WhatsApp code for a phone that is one staff member's. Either way the sign-in lasts 7 days (11 Dec 2026; a code was 12 hours and a password unlimited before). Roles come only from web_users; the client-side `admin@` auto-admin rule, Google sign-in and self sign-up are gone, and the built site no longer contains Firebase. Details, threat model and release steps in **STAGE5_STAFF_SIGNIN.md**. Releasing it needs the owner's go-ahead.
 
 ---
 

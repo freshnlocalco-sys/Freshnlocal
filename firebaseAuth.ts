@@ -23,6 +23,14 @@ export interface CallerLookup {
   uid: string | null;
   /** Why there is no uid -- for logs, never for the response body. */
   reason?: string;
+  /**
+   * True when there is no uid because the check itself could not be made --
+   * Supabase did not answer, or answered with a server error -- as opposed to
+   * the token being refused. Nobody is let in either way; the difference is
+   * what the caller is told. "Not signed in" would be a guess, and the browser
+   * acts on it by showing a signed-in customer the login form.
+   */
+  transient?: boolean;
 }
 
 // --- Supabase Auth -----------------------------------------------------------
@@ -70,16 +78,18 @@ function issuerOf(token: string): 'firebase' | 'supabase' | 'unknown' {
  * validated, token:
  *
  *   password   The web_users row linked to this login (auth_user_id), any
- *              role. Staff and the HoReCa account sign in this way; their
+ *              role -- but only for PASSWORD_HOURS after the password was
+ *              entered. Staff and the HoReCa account sign in this way; their
  *              login is created and linked by scripts/staffSetPasswordLinks.ts.
  *
  *   otp        A WhatsApp code proves the phone. If that phone belongs to
  *              exactly ONE live staff account (admin, horeca_admin, horeca),
  *              the session is that account -- but only for STAFF_PHONE_HOURS
  *              after the code was entered, so an old phone session cannot keep
- *              admin rights, or gain them when a number is later added to a
- *              staff row. A number shared by several staff accounts is refused
- *              outright. Otherwise it is the CUSTOMER row linked to the login.
+ *              admin rights for ever, or gain them long after a number is
+ *              added to a staff row. A number shared by several staff accounts
+ *              is refused outright. Otherwise it is the CUSTOMER row linked to
+ *              the login, with no time limit.
  *
  *   anything else (a set-password link, a magic link)
  *              Customer rows only. A set-password session must not act as staff.
@@ -90,7 +100,29 @@ function issuerOf(token: string): 'firebase' | 'supabase' | 'unknown' {
  * web_firebase_uid() (supabase_web_otp_customer_only.sql), so staff reach the
  * data only through these server routes, never through row rules.
  */
-export const STAFF_PHONE_HOURS = 12;
+/**
+ * How long a staff sign-in lasts, counted from when the password or the code
+ * was entered (the `amr` timestamp, which a token renewal does not move).
+ *
+ * One week for both, the owner's decision of 11 Dec 2026. Before that a
+ * WhatsApp code lasted 12 hours and a password sign-in never ended. The limit
+ * is enforced here, on every request, so it holds whatever the browser does;
+ * the page learns of it from /api/account/me and ends the session.
+ *
+ * Customers (a WhatsApp code on a number that is not a staff member's) have no
+ * limit.
+ */
+const WEEK_HOURS = 7 * 24;
+export const STAFF_PHONE_HOURS = WEEK_HOURS;
+export const PASSWORD_HOURS = WEEK_HOURS;
+
+/** Is a sign-in made at `at` (epoch seconds) still inside its `hours`? */
+const within = (at: number, hours: number): boolean => {
+  const ageHours = (Date.now() / 1000 - at) / 3600;
+  // A sign-in time slightly in the future is clock skew; anything else outside
+  // the window, including a missing time (0), is refused.
+  return ageHours >= -0.02 && ageHours <= hours;
+};
 const CUSTOMER_ROLES = ['customer'];
 const STAFF_LIKE_ROLES = ['admin', 'horeca_admin', 'horeca'];
 
@@ -131,13 +163,16 @@ async function lookupSupabaseCaller(token: string): Promise<CallerLookup> {
     });
     if (!r.ok) {
       const body = await r.text().catch(() => '');
-      return { uid: null, reason: `supabase auth ${r.status} ${body.slice(0, 160)}` };
+      // 401/403 is Supabase refusing the token. A 5xx or a rate limit is
+      // Supabase not answering the question.
+      const transient = r.status >= 500 || r.status === 429;
+      return { uid: null, reason: `supabase auth ${r.status} ${body.slice(0, 160)}`, ...(transient ? { transient } : {}) };
     }
     user = (await r.json()) as { id?: string; phone?: string | null };
   } catch (err) {
     // A network failure is not evidence that the caller is signed out, but
     // there is still no safe way on.
-    return { uid: null, reason: `supabase auth unreachable: ${err instanceof Error ? err.message : String(err)}` };
+    return { uid: null, reason: `supabase auth unreachable: ${err instanceof Error ? err.message : String(err)}`, transient: true };
   }
   const authUserId = user?.id ?? null;
   if (!authUserId) return { uid: null, reason: 'supabase token carried no user id' };
@@ -146,8 +181,12 @@ async function lookupSupabaseCaller(token: string): Promise<CallerLookup> {
   const latest = methods[0]?.method ?? '';
 
   try {
-    // Password: the account linked to this login, whatever its role.
+    // Password: the account linked to this login, whatever its role, for a
+    // week from when the password was entered.
     if (latest === 'password') {
+      if (!within(methods[0].at, PASSWORD_HOURS)) {
+        return { uid: null, reason: `password session older than ${PASSWORD_HOURS} h; sign in again` };
+      }
       const rows = await sbRows<{ id: string }>(
         `web_users?select=id&auth_user_id=eq.${encodeURIComponent(authUserId)}&is_deleted=eq.false&limit=1`);
       return rows[0] ? { uid: rows[0].id } : { uid: null, reason: 'password login is not linked to an account' };
@@ -162,8 +201,7 @@ async function lookupSupabaseCaller(token: string): Promise<CallerLookup> {
           .filter(r => bare10(r.phone) === phone);
         if (staff.length > 1) return { uid: null, reason: 'this number is on more than one staff account' };
         if (staff.length === 1) {
-          const ageHours = (Date.now() / 1000 - methods[0].at) / 3600;
-          if (!(ageHours >= -0.02 && ageHours <= STAFF_PHONE_HOURS)) {
+          if (!within(methods[0].at, STAFF_PHONE_HOURS)) {
             return { uid: null, reason: `staff WhatsApp session older than ${STAFF_PHONE_HOURS} h; sign in again` };
           }
           return { uid: staff[0].id };
@@ -179,7 +217,7 @@ async function lookupSupabaseCaller(token: string): Promise<CallerLookup> {
       ? { uid: rows[0].id }
       : { uid: null, reason: `no live customer row linked to auth user ${authUserId}` };
   } catch (err) {
-    return { uid: null, reason: `web_users lookup failed: ${err instanceof Error ? err.message : String(err)}` };
+    return { uid: null, reason: `web_users lookup failed: ${err instanceof Error ? err.message : String(err)}`, transient: true };
   }
 }
 
