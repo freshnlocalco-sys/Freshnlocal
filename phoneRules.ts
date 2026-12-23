@@ -8,7 +8,7 @@
  */
 
 /** Roles that sign in through Firebase rather than as a phone customer. */
-export const STAFF_ROLES = ['admin', 'horeca_admin', 'horeca'] as const;
+export const STAFF_ROLES = ['admin', 'horeca_admin', 'horeca', 'sales'] as const;
 
 /** The bare 10-digit Indian mobile, or null. Same rule as toE164() elsewhere. */
 export function normalisePhone(raw: unknown): string | null {

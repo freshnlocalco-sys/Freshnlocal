@@ -84,7 +84,7 @@ export const iso = (v: unknown): string | null => {
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 };
 
-const ROLES = ['admin', 'customer', 'horeca', 'horeca_admin'];
+const ROLES = ['admin', 'customer', 'horeca', 'horeca_admin', 'sales'];
 
 /**
  * The customer row must exist before the order can reference it --

@@ -83,7 +83,7 @@ function issuerOf(token: string): 'firebase' | 'supabase' | 'unknown' {
  *              login is created and linked by scripts/staffSetPasswordLinks.ts.
  *
  *   otp        A WhatsApp code proves the phone. If that phone belongs to
- *              exactly ONE live staff account (admin, horeca_admin, horeca),
+ *              exactly ONE live staff account (admin, horeca_admin, horeca, sales),
  *              the session is that account -- but only for STAFF_PHONE_HOURS
  *              after the code was entered, so an old phone session cannot keep
  *              admin rights for ever, or gain them long after a number is
@@ -124,7 +124,7 @@ const within = (at: number, hours: number): boolean => {
   return ageHours >= -0.02 && ageHours <= hours;
 };
 const CUSTOMER_ROLES = ['customer'];
-const STAFF_LIKE_ROLES = ['admin', 'horeca_admin', 'horeca'];
+const STAFF_LIKE_ROLES = ['admin', 'horeca_admin', 'horeca', 'sales'];
 
 /** The sign-in methods in a validated token, newest first, with their times. */
 export function sessionMethods(token: string): Array<{ method: string; at: number }> {

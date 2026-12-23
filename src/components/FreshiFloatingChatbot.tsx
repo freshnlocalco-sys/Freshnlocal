@@ -106,6 +106,7 @@ export function FreshiFloatingChatbot() {
   // Hide strictly on admin routes and full-page /fnl-recipes
   const isHidden = 
     location.pathname.startsWith('/admin') ||
+    location.pathname === '/sales' ||
     location.pathname === '/fnl-recipes';
 
   if (isHidden) return null;

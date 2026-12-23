@@ -9,7 +9,7 @@ import { fetchCatalogue } from '../lib/catalogue';
 import { fetchWebSetting } from '../lib/webSettings';
 import { fetchAllReviews, awardOrderPoints, deleteReview as deleteReviewOnServer } from '../lib/reviews';
 import { uploadImage, type ImageFolder } from '../lib/imageUpload';
-import { Package, Users, ShoppingBag, Plus, Minus, Trash2, Upload, Download, FileSpreadsheet, Sparkles, Sliders, Check, FileText, Edit2, ChevronDown, ChevronUp, Filter, Calendar, TrendingUp, X, Star, Globe, GripVertical, Search, Calculator, Mail, Gift, Printer, Hash, PowerOff, RotateCcw, Ban, EyeOff, CheckCircle2, AlertCircle, Eye, Tag } from 'lucide-react';
+import { Package, Users, ShoppingBag, Plus, Minus, Trash2, Upload, Download, FileSpreadsheet, Sparkles, Sliders, Check, FileText, Edit2, ChevronDown, ChevronUp, Filter, Calendar, TrendingUp, X, Star, Globe, GripVertical, Search, Calculator, Mail, Gift, Printer, Hash, PowerOff, RotateCcw, Ban, EyeOff, CheckCircle2, AlertCircle, Eye, Tag, Phone } from 'lucide-react';
 import { Product } from '../store/useCart';
 import { saveCustomerHorecaPrice } from '../lib/horecaPrices';
 import { listOrders, setOrderStatus, setOrderLines, sendRatesEmail, deleteOrder, type AdminOrder } from '../lib/orderAdmin';
@@ -23,6 +23,7 @@ import { AUTHENTIC_FNL_JUICES } from './FNLJuice';
 import * as XLSX from 'xlsx';
 import { getCategoryImage, CATEGORIES } from '../lib/constants';
 import { SEO } from '../components/SEO';
+import { SalesDesk } from './SalesDesk';
 import { ThermalPackingSlipModal } from '../components/ThermalPackingSlipModal';
 import { printItemLabels, extractItemLabelData } from '../lib/thermalPrinter';
 import toast from 'react-hot-toast';
@@ -170,12 +171,13 @@ export function AdminDashboard() {
   
   const activeTab = useMemo(() => {
     if (user?.role === 'horeca_admin') {
-      if (location.pathname.includes('/admin/inventory') || location.pathname.includes('/admin/customers') || location.pathname.includes('/admin/branding') || location.pathname.includes('/admin/offers')) {
+      if (location.pathname.includes('/admin/inventory') || location.pathname.includes('/admin/customers') || location.pathname.includes('/admin/branding') || location.pathname.includes('/admin/offers') || location.pathname.includes('/admin/sales')) {
         return 'orders';
       }
     }
     if (location.pathname.includes('/admin/inventory')) return 'products';
     if (location.pathname.includes('/admin/customers')) return 'customers';
+    if (location.pathname.includes('/admin/sales')) return 'sales';
     if (location.pathname.includes('/admin/spotlights')) return 'spotlights';
     if (location.pathname.includes('/admin/categories')) return 'categories';
     if (location.pathname.includes('/admin/reviews')) return 'reviews';
@@ -187,7 +189,7 @@ export function AdminDashboard() {
 
   useEffect(() => {
     if (user?.role === 'horeca_admin') {
-      const restrictedPaths = ['/admin/inventory', '/admin/customers', '/admin/branding', '/admin/offers'];
+      const restrictedPaths = ['/admin/inventory', '/admin/customers', '/admin/branding', '/admin/offers', '/admin/sales'];
       if (restrictedPaths.some(path => location.pathname.includes(path))) {
         navigate('/admin/consignments', { replace: true });
         toast.error("Access restricted: This section is reserved for super administrators.");
@@ -260,9 +262,15 @@ export function AdminDashboard() {
 
   // Admins only (the server enforces it; the buttons are hidden for others).
   // Making someone an admin hands them the whole dashboard, so it asks first.
-  const handleSetRole = async (customerUser: AppUser, newRole: 'customer' | 'horeca' | 'admin') => {
+  const handleSetRole = async (customerUser: AppUser, newRole: 'customer' | 'horeca' | 'sales' | 'admin') => {
     if (newRole === 'admin' && !window.confirm(
       `Make ${customerUser.displayName || customerUser.email || 'this account'} an ADMIN?\n\nThey will be able to change products, prices, orders, customers and roles.`
+    )) return;
+    if (newRole === 'sales' && !window.confirm(
+      `Make ${customerUser.displayName || customerUser.phone || 'this account'} a SALES person?\n\nThey will see all website orders, with customer names, phones and addresses, and can place orders for customers. They sign in with a WhatsApp code on ${customerUser.phone || 'their number'} and will see only the Sales page, not the shop.`
+    )) return;
+    if (customerUser.role === 'sales' && newRole === 'customer' && !window.confirm(
+      `Remove sales access from ${customerUser.displayName || customerUser.phone || 'this account'}?\n\nThey will no longer be able to see website orders or place orders for customers. Orders they already placed are kept.`
     )) return;
     try {
       const saved = await setUserRole(customerUser.uid, newRole);
@@ -4323,7 +4331,7 @@ export function AdminDashboard() {
   };
 
   return (
-    <div className="w-full max-w-full box-border overflow-x-hidden flex flex-col md:flex-row min-h-[calc(100vh-80px)] bg-background text-foreground">
+    <div className="w-full max-w-full box-border overflow-x-hidden md:overflow-x-clip flex flex-col md:flex-row min-h-[calc(100vh-80px)] bg-background text-foreground">
       <SEO 
         title="Admin Control Center" 
         description="Access secure administrative logistics tools, product inventories, pricing controls, order logs, and branding configurations."
@@ -4357,6 +4365,15 @@ export function AdminDashboard() {
           >
             <ShoppingBag className="w-4 h-4" /> Consignments
           </button>
+          {/* The sales team's screen (SalesDesk.tsx). HoReCa admins have no access to it (salesDesk.ts). */}
+          {user?.role === 'admin' && (
+            <button 
+              onClick={() => navigate('/admin/sales')}
+              className={`shrink-0 flex items-center gap-2.5 px-4 py-3 rounded-xl font-extrabold text-[10px] uppercase tracking-widest transition-all whitespace-nowrap ${activeTab === 'sales' ? 'bg-primary text-white shadow-[0_4px_15px_rgba(0,184,83,0.25)]' : 'text-muted-foreground hover:bg-black/5 hover:text-foreground'}`}
+            >
+              <Phone className="w-4 h-4" /> Sales
+            </button>
+          )}
           {user?.role !== 'horeca_admin' && (
             <button 
               onClick={() => navigate('/admin/inventory')}
@@ -4644,6 +4661,7 @@ export function AdminDashboard() {
                         <td className="p-3 sm:p-4 md:p-5 font-medium whitespace-nowrap">
                           <span className="block font-bold">{new Date(order.createdAt).toLocaleDateString()}</span>
                           <span className="block text-muted-foreground text-[10px] mt-0.5">{new Date(order.createdAt).toLocaleTimeString()}</span>
+                          {order.placedBy && <span className="block text-[10px] mt-0.5 font-bold">Placed by {order.placedBy}</span>}
                         </td>
                         <td className="p-3 sm:p-4 md:p-5 leading-relaxed whitespace-nowrap">
                           <span className="font-black text-primary text-sm sm:text-base block mb-1">₹{order.totalAmount}</span>
@@ -4688,6 +4706,8 @@ export function AdminDashboard() {
               </div>
             </div>
           </div>
+        ) : activeTab === 'sales' ? (
+          <SalesDesk />
         ) : activeTab === 'products' ? (
           <div className="space-y-6 sm:space-y-8">
             {/* Top Workspace Segmentation Selector */}
@@ -5989,7 +6009,7 @@ export function AdminDashboard() {
                             </span>
                           </td>
                           <td className="px-4 sm:px-6 py-4 text-right">
-                            <div className="flex items-center justify-end gap-2">
+                            <div className="flex items-center justify-end gap-2 whitespace-nowrap">
                               <button
                                 type="button"
                                 onClick={() => handleExportSingleCustomer(customer)}
@@ -6006,7 +6026,25 @@ export function AdminDashboard() {
                                   Make Admin
                                 </button>
                               )}
-                              {user?.role === 'admin' && customer.uid !== user?.uid && (
+                              {user?.role === 'admin' && customer.uid !== user?.uid && (customer.role || 'customer') === 'customer' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSetRole(customer, 'sales')}
+                                  className="text-[10px] font-bold uppercase tracking-widest px-2.5 py-1.5 rounded-lg bg-blue-500/10 text-blue-700 hover:bg-blue-500/20 transition-colors"
+                                >
+                                  Make Sales
+                                </button>
+                              )}
+                              {user?.role === 'admin' && customer.role === 'sales' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSetRole(customer, 'customer')}
+                                  className="text-[10px] font-bold uppercase tracking-widest px-2.5 py-1.5 rounded-lg bg-muted text-foreground hover:bg-muted/80 transition-colors"
+                                >
+                                  Remove Sales
+                                </button>
+                              )}
+                              {user?.role === 'admin' && customer.uid !== user?.uid && customer.role !== 'sales' && (
                               <button 
                                 onClick={() => handleSetRole(customer, customer.role === 'horeca' ? 'customer' : 'horeca')}
                                 className={`text-[10px] font-bold uppercase tracking-widest px-2.5 py-1.5 rounded-lg transition-colors ${customer.role === 'horeca' ? 'bg-muted text-foreground hover:bg-muted/80' : 'bg-primary/10 text-primary hover:bg-primary/20'}`}

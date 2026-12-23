@@ -49,6 +49,7 @@ import { lookupCaller } from './firebaseAuth.js';
 import { num, patchLiveOrder, replaceOrderLines } from './erpMirror.js';
 import { notifyErpOfOrderChange } from './erpNotify.js';
 import { ADMIN_ORDER_SELECT, loadAllProductInfo, shapeOrders, type OrderRow } from './orderHistory.js';
+import { loadPlacements } from './orderPlacements.js';
 import {
   orderEmailsEnabled, sendCancellationEmailDirect, sendStatusUpdateEmailDirect,
 } from './emailTriggers.js';
@@ -268,13 +269,15 @@ async function sendDueEmail(orderId: string): Promise<boolean> {
  * the full shape it expects.
  */
 async function opList(t: ReturnType<typeof stepTimer>, compact: boolean): Promise<Reply> {
-  const [rows, products] = await Promise.all([
+  const [rows, products, placedBy] = await Promise.all([
     sbGet<OrderRow[]>(
       `web_orders?select=${encodeURIComponent(ADMIN_ORDER_SELECT)}&is_deleted=eq.false&order=created_at.desc&limit=${MAX_LIST}`),
     loadAllProductInfo(),
+    loadPlacements(),
   ]);
   t.mark('db');
-  const orders = await shapeOrders(rows, products);
+  // Who placed it, for an order taken by the sales team (salesDesk.ts).
+  const orders = (await shapeOrders(rows, products)).map(o => (placedBy.has(o.id) ? { ...o, placedBy: placedBy.get(o.id) } : o));
   t.mark('shape');
   const truncated = rows.length >= MAX_LIST;
   if (!compact) return { status: 200, body: { ok: true, orders, truncated } };

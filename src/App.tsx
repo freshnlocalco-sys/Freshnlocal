@@ -14,6 +14,7 @@ import { ProductDetail } from './pages/ProductDetail';
 const named = <K extends string>(load: () => Promise<Record<K, React.ComponentType>>, name: K) =>
   lazy(() => load().then(m => ({ default: m[name] })));
 const AdminDashboard = named(() => import('./pages/AdminDashboard'), 'AdminDashboard');
+const SalesPage = named(() => import('./pages/SalesDesk'), 'SalesPage');
 const Profile = named(() => import('./pages/Profile'), 'Profile');
 const SetPassword = named(() => import('./pages/SetPassword'), 'SetPassword');
 const RecipeAI = named(() => import('./pages/RecipeAI'), 'RecipeAI');
@@ -169,7 +170,7 @@ function AppToaster() {
 
   const validItems = items.filter((item) => item && item.product && item.quantity > 0);
   const itemCount = validItems.reduce((acc, item) => acc + (item.quantity > 0 ? 1 : 0), 0);
-  const isHiddenRoute = location.pathname === '/cart' || location.pathname === '/checkout' || location.pathname.startsWith('/admin');
+  const isHiddenRoute = location.pathname === '/cart' || location.pathname === '/checkout' || location.pathname === '/sales' || location.pathname.startsWith('/admin');
   const isCartVisible = itemCount > 0 && !isHiddenRoute;
 
   // Always position bottom-right so react-hot-toast places it on the right side
@@ -262,11 +263,13 @@ export default function App() {
           <Route path="admin/spotlights" element={<AdminDashboard />} />
           <Route path="admin/categories" element={<AdminDashboard />} />
           <Route path="admin/customers" element={<AdminDashboard />} />
+          <Route path="admin/sales" element={<AdminDashboard />} />
           <Route path="admin/reviews" element={<AdminDashboard />} />
           <Route path="admin/hero" element={<AdminDashboard />} />
           <Route path="admin/offers" element={<AdminDashboard />} />
           <Route path="admin/promotions" element={<Navigate to="/admin/offers" replace />} />
           <Route path="admin/branding" element={<AdminDashboard />} />
+          <Route path="sales" element={<SalesPage />} />
           <Route path="profile" element={<Profile />} />
           {/* Stage 5: where a staff member's one-time set-password link lands. */}
           <Route path="set-password" element={<SetPassword />} />

@@ -77,7 +77,7 @@ export interface AppUser {
   uid: string;
   email: string;
   displayName: string;
-  role: 'admin' | 'customer' | 'horeca' | 'horeca_admin';
+  role: 'admin' | 'customer' | 'horeca' | 'horeca_admin' | 'sales';
   phone?: string;
   address?: string; // legacy address
   addresses?: Address[];
