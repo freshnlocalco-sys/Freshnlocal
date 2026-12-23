@@ -31,6 +31,7 @@ import { handleOrderAdminSyncRequest } from '../orderAdminSync.js';
 import { handleOrderCreateRequest } from '../orderCreate.js';
 import { handleOrderHistoryRequest } from '../orderHistory.js';
 import { handleOrderMirrorRequest } from '../orderMirror.js';
+import { handleSales } from '../salesDesk.js';
 
 type Reply = { status: number; body: unknown; timing?: string };
 const ACTIONS: Record<string, (body: unknown) => Promise<Reply>> = {
@@ -41,6 +42,8 @@ const ACTIONS: Record<string, (body: unknown) => Promise<Reply>> = {
   create: (b) => handleOrderCreateRequest(b),
   mine: (b) => handleOrderHistoryRequest(b),
   mirror: (b) => handleOrderMirrorRequest(b),
+  // The Sales page: see orders, place one for a customer (SALES_DESK.md).
+  sales: (b) => handleSales(b),
 };
 
 /** The action from the rewrite's ?action=, or the URL's last part as a fallback. */

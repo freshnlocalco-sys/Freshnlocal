@@ -8,6 +8,7 @@ import { useOffers } from '../store/useOffers';
 import { useProducts } from '../store/useProducts';
 import { useHorecaPrices } from '../store/useHorecaPrices';
 import { AuthModal } from './AuthModal';
+import { SalesShell } from './SalesShell';
 import { AdminNotifier } from './AdminNotifier';
 import { StickyMiniCartBar } from './StickyMiniCartBar';
 import { DeliveryLocationBadge } from './DeliveryLocationBadge';
@@ -148,6 +149,10 @@ export function Layout() {
     }
     return "";
   }, [offer]);
+
+  // Sales people get their own page and nothing of the shop. What they may do
+  // is still decided on the server; this only decides what they are shown.
+  if (user?.role === 'sales') return <SalesShell />;
 
   return (
     <div className="min-h-screen flex flex-col bg-background text-foreground selection:bg-primary selection:text-white w-full max-w-full box-border overflow-x-clip">

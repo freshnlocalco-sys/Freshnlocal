@@ -14,6 +14,7 @@ import { registerOtpHook } from './whatsappOtp';
 import { registerReviews } from './reviews';
 import { registerAdminPoints } from './adminPoints';
 import { registerOrderAdminSync } from './orderAdminSync';
+import { registerSales } from './salesDesk';
 import { registerOrderAdmin } from './orderAdmin';
 import { registerHorecaPrices } from './horecaPrices';
 import { registerImageUpload } from './imageUpload';
@@ -610,6 +611,9 @@ Format your output exactly as a JSON object with these keys:
   // so a dashboard tab still open on the old build keeps its edits reaching
   // the customer. Remove it once Stage 3 has been live for a while.
   registerOrderAdmin(app);
+
+  // The Sales page: see orders, place one for a customer. See salesDesk.ts.
+  registerSales(app);
 
   // Stage 4: HoReCa remembered rates, read by the customer and saved by staff,
   // in Supabase. See horecaPrices.ts.

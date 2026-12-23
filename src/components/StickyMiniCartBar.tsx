@@ -56,7 +56,7 @@ export function StickyMiniCartBar({ freeDeliveryThreshold = 1000 }: StickyMiniCa
   }, [isUnlocked]);
 
   // Hide on cart or checkout pages or when empty
-  const isHiddenRoute = location.pathname === '/cart' || location.pathname === '/checkout' || location.pathname.startsWith('/admin');
+  const isHiddenRoute = location.pathname === '/cart' || location.pathname === '/checkout' || location.pathname === '/sales' || location.pathname.startsWith('/admin');
   const isVisible = mounted && itemCount > 0 && !isHiddenRoute;
 
   if (!mounted) return null;

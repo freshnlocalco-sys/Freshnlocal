@@ -20,6 +20,7 @@
 
 import type { Express } from 'express';
 import { lookupCaller } from './firebaseAuth.js';
+import { STAFF_ROLES, normalisePhone } from './phoneRules.js';
 
 type Reply = { status: number; body: Record<string, any> };
 
@@ -41,7 +42,7 @@ const parse = (raw: unknown): Record<string, any> => typeof raw === 'string'
   ? (() => { try { return JSON.parse(raw); } catch { return {}; } })()
   : ((raw ?? {}) as Record<string, any>);
 
-export const ROLES = ['customer', 'horeca', 'horeca_admin', 'admin'] as const;
+export const ROLES = ['customer', 'horeca', 'horeca_admin', 'sales', 'admin'] as const;
 const STAFF = ['admin', 'horeca_admin'];
 
 interface UserRow {
@@ -263,6 +264,17 @@ export async function handleSetRole(rawBody: unknown): Promise<Reply> {
 
     const target = (await sb<UserRow[]>(`web_users?select=${USER_COLS}&id=eq.${encodeURIComponent(targetId)}&is_deleted=eq.false&limit=1`))[0];
     if (!target) return { status: 404, body: { error: 'No such account.' } };
+    if (role === 'sales' && target.role !== 'sales') {
+      // Sales people sign in with a WhatsApp code, which finds them by phone
+      // (firebaseAuth.ts). Without a number of their own they would be locked out.
+      const refuse = (error: string): Reply => ({ status: 409, body: { error, code: 'BUSINESS_RULE_REJECTION' } });
+      if (target.role !== 'customer') return refuse('Only a customer account can be made Sales. Remove its current role first.');
+      const phone = normalisePhone(target.phone);
+      if (!phone) return refuse('This account has no valid mobile number. Sales people sign in with a WhatsApp code, so add their number first.');
+      const staff = await sb<Array<{ phone: string | null }>>(
+        `web_users?select=phone&role=in.(${STAFF_ROLES.join(',')})&is_deleted=eq.false`);
+      if (staff.some(s => normalisePhone(s.phone) === phone)) return refuse('This mobile number is already on another staff or hotel account.');
+    }
     if (target.role !== role) {
       await sb(`web_users?id=eq.${encodeURIComponent(targetId)}&is_deleted=eq.false`, {
         method: 'PATCH', headers: H('return=minimal'), body: JSON.stringify({ role, updated_at: new Date().toISOString() }),

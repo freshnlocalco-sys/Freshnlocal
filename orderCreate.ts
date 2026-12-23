@@ -42,14 +42,14 @@ import { notifyErpOfNewOrder } from './erpNotify.js';
 
 /** A Firestore-style id: 20 chars of [A-Za-z0-9]. */
 const ID_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-function newOrderId(): string {
+export function newOrderId(): string {
   let out = '';
   for (let i = 0; i < 20; i++) out += ID_ALPHABET[Math.floor(Math.random() * ID_ALPHABET.length)];
   return out;
 }
 
 /** The shop's own order number, in the shape customers already recognise. */
-function newOrderNumber(): string {
+export function newOrderNumber(): string {
   return `FNL-${Math.floor(100000 + Math.random() * 900000)}`;
 }
 
@@ -138,7 +138,7 @@ async function accountEmail(uid: string): Promise<string | null> {
   }
 }
 
-async function notifyOrderPlaced(orderId: string, uid: string, order: Record<string, any>): Promise<void> {
+export async function notifyOrderPlaced(orderId: string, uid: string, order: Record<string, any>): Promise<void> {
   const email = await accountEmail(uid);
   const toSend = { ...order, shippingDetails: { ...(order.shippingDetails ?? {}), email: email ?? undefined } };
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -157,7 +157,7 @@ async function notifyOrderPlaced(orderId: string, uid: string, order: Record<str
 }
 
 /** Postgres says 23505 and PostgREST says 409; either means the number is taken. */
-const isDuplicateNumber = (err: unknown): boolean => {
+export const isDuplicateNumber = (err: unknown): boolean => {
   const m = err instanceof Error ? err.message : String(err);
   return /23505|duplicate key|uq_web_orders_number_live|\b409\b/i.test(m);
 };
