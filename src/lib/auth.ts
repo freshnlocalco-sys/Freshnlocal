@@ -23,6 +23,7 @@
 import { create } from 'zustand';
 import { releaseAuth } from './authSession';
 import { supabase } from './supabase';
+import { THIS_DEVICE_ONLY } from './sessionSync';
 // customerProfile.ts and account.ts import only TYPES back from this file,
 // which TypeScript erases, so neither is a runtime cycle.
 import { saveProfileFields, saveAddresses } from './customerProfile';
@@ -124,10 +125,10 @@ export const useAuth = create<AuthState>((set) => ({
   setLoading: (loading) => set({ loading }),
 }));
 
-/** Sign out of Supabase, and clear the cached user. */
+/** Sign out of Supabase in this browser, and clear the cached user. Other devices stay signed in. */
 export const signOut = async () => {
   try {
-    if (supabase) await supabase.auth.signOut();
+    if (supabase) await supabase.auth.signOut(THIS_DEVICE_ONLY);
   } catch (err) {
     console.error('Sign-out error', err);
   }

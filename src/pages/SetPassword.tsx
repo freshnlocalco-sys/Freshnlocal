@@ -89,7 +89,8 @@ export function SetPassword() {
     }
     // The recovery session has done its job. Sign out, so the staff member
     // signs in properly with the password they just chose.
-    await supabase!.auth.signOut().catch(() => {});
+    // Every device, on purpose: a new password ends the sessions made with the old one.
+    await supabase!.auth.signOut({ scope: 'global' }).catch(() => {});
     setStage('done');
   };
 

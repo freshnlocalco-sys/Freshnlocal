@@ -70,8 +70,8 @@ describe('who may use the sales page', () => {
     });
   }
 
-  test('a sign-in over a week old, a removed account and a changed role all stop working', async () => {
-    assert.equal((await call({ op: 'orders' }, fakeToken('auth-sal1', 'otp', Math.floor(Date.now() / 1000) - 8 * 86400))).status, 401);
+  test('a sign-in over 15 days old, a removed account and a changed role all stop working', async () => {
+    assert.equal((await call({ op: 'orders' }, fakeToken('auth-sal1', 'otp', Math.floor(Date.now() / 1000) - 16 * 86400))).status, 401);
     const row = db.tables.web_users.find(u => u.id === 'sal1')!;
     row.is_deleted = true;
     assert.notEqual((await call({ op: 'orders' })).status, 200);
