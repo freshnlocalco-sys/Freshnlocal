@@ -104,17 +104,18 @@ function issuerOf(token: string): 'firebase' | 'supabase' | 'unknown' {
  * How long a staff sign-in lasts, counted from when the password or the code
  * was entered (the `amr` timestamp, which a token renewal does not move).
  *
- * One week for both, the owner's decision of 11 Dec 2026. Before that a
- * WhatsApp code lasted 12 hours and a password sign-in never ended. The limit
+ * 15 days for both, the owner's decision of 24 Dec 2026. It was one week from
+ * 11 Dec; before that a WhatsApp code lasted 12 hours and a password sign-in
+ * never ended. The limit
  * is enforced here, on every request, so it holds whatever the browser does;
  * the page learns of it from /api/account/me and ends the session.
  *
  * Customers (a WhatsApp code on a number that is not a staff member's) have no
  * limit.
  */
-const WEEK_HOURS = 7 * 24;
-export const STAFF_PHONE_HOURS = WEEK_HOURS;
-export const PASSWORD_HOURS = WEEK_HOURS;
+const STAFF_SIGN_IN_HOURS = 15 * 24;
+export const STAFF_PHONE_HOURS = STAFF_SIGN_IN_HOURS;
+export const PASSWORD_HOURS = STAFF_SIGN_IN_HOURS;
 
 /** Is a sign-in made at `at` (epoch seconds) still inside its `hours`? */
 const within = (at: number, hours: number): boolean => {
@@ -181,8 +182,8 @@ async function lookupSupabaseCaller(token: string): Promise<CallerLookup> {
   const latest = methods[0]?.method ?? '';
 
   try {
-    // Password: the account linked to this login, whatever its role, for a
-    // week from when the password was entered.
+    // Password: the account linked to this login, whatever its role, for
+    // PASSWORD_HOURS from when the password was entered.
     if (latest === 'password') {
       if (!within(methods[0].at, PASSWORD_HOURS)) {
         return { uid: null, reason: `password session older than ${PASSWORD_HOURS} h; sign in again` };

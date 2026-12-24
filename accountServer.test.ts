@@ -130,29 +130,29 @@ describe('account routes', () => {
     assert.equal(r.body.reason, 'staff-session-expired');
   });
 
-  // One week for both ways a staff member signs in (owner, 11 Dec 2026).
-  describe('staff sign-ins last one week', () => {
+  // 15 days for both ways a staff member signs in (owner, 24 Dec 2026; one week before).
+  describe('staff sign-ins last 15 days', () => {
     const days = (n: number) => now() - Math.round(n * 86400);
 
-    test('the limit is 7 days for a WhatsApp code and for a password', () => {
-      assert.equal(STAFF_PHONE_HOURS, 168);
-      assert.equal(PASSWORD_HOURS, 168);
+    test('the limit is 15 days for a WhatsApp code and for a password', () => {
+      assert.equal(STAFF_PHONE_HOURS, 360);
+      assert.equal(PASSWORD_HOURS, 360);
     });
 
-    test('a staff WhatsApp code entered 6 days ago still works (it was 12 hours)', async () => {
-      const r = await me(jwt('auth-phone-adm', [{ method: 'otp', timestamp: days(6) }]));
+    test('a staff WhatsApp code entered 14 days ago still works', async () => {
+      const r = await me(jwt('auth-phone-adm', [{ method: 'otp', timestamp: days(14) }]));
       assert.equal(r.status, 200);
       assert.equal(r.body.user.uid, 'adm1');
     });
 
-    test('a password entered 6 days ago still works', async () => {
-      const r = await me(jwt('auth-adm1', [{ method: 'password', timestamp: days(6) }]));
+    test('a password entered 14 days ago still works', async () => {
+      const r = await me(jwt('auth-adm1', [{ method: 'password', timestamp: days(14) }]));
       assert.equal(r.status, 200);
       assert.equal(r.body.user.uid, 'adm1');
     });
 
-    test('a password entered 8 days ago is refused, with the code the page ends the session on', async () => {
-      const r = await me(jwt('auth-adm1', [{ method: 'password', timestamp: days(8) }]));
+    test('a password entered 16 days ago is refused, with the code the page ends the session on', async () => {
+      const r = await me(jwt('auth-adm1', [{ method: 'password', timestamp: days(16) }]));
       assert.equal(r.status, 401);
       assert.equal(r.body.reason, 'staff-session-expired');
       assert.equal(r.body.user, undefined);
@@ -164,7 +164,7 @@ describe('account routes', () => {
     });
 
     test('an expired password sign-in reaches no staff route', async () => {
-      const old = jwt('auth-adm1', [{ method: 'password', timestamp: days(8) }]);
+      const old = jwt('auth-adm1', [{ method: 'password', timestamp: days(16) }]);
       assert.equal((await handleCustomers({ idToken: old })).status, 401);
       assert.equal((await handleSetRole({ idToken: old, userId: 'cus1', role: 'horeca' })).status, 401);
       assert.equal(users.find(u => u.id === 'cus1')!.role, 'customer');

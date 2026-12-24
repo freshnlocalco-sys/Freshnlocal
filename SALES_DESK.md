@@ -36,7 +36,7 @@ no ERP access.
 HoReCa admins do not see the Sales link and are sent back from `/admin/sales`.
 The sales-only view is for convenience: what sales may do is decided on the server.
 
-Signing in is by WhatsApp code, and lasts a week like other staff. An admin
+Signing in is by WhatsApp code, and lasts 15 days like other staff. An admin
 removes access under Admin, Customers, **Remove Sales**. It takes effect on that
 person's next request.
 

@@ -39,7 +39,7 @@ import { supabase } from './supabase';
 import { useAuth, type AppUser, type Address } from './auth';
 import { fetchMe } from './account';
 import { claimAuth, releaseAuth, ownedByOther } from './authSession';
-import { checkAccount, createSessionSync, type CustomerRead } from './sessionSync';
+import { checkAccount, createSessionSync, THIS_DEVICE_ONLY, type CustomerRead } from './sessionSync';
 
 /**
  * E.164 with the plus, which is what Supabase Auth expects.
@@ -142,7 +142,7 @@ export async function verifyOtp(phone: string, code: string): Promise<'signed-in
     return 'signed-in';
   }
   if (me.shared) {
-    await client().auth.signOut().catch(() => {});
+    await client().auth.signOut(THIS_DEVICE_ONLY).catch(() => {});
     throw new NoAccountError(
       'This number is on more than one staff account. Please sign in with your email below.'
     );
@@ -219,7 +219,7 @@ export async function registerCustomer(name: string, email: string): Promise<voi
   if (!res.ok) {
     if (body.fields) throw new RegistrationError(body.fields.email || body.fields.name || 'Please check your details.', body.fields);
     if (body.error === 'staff') {
-      await client().auth.signOut().catch(() => {});
+      await client().auth.signOut(THIS_DEVICE_ONLY).catch(() => {});
       throw new NoAccountError(body.message || 'This number belongs to a staff account. Please sign in with your email below.');
     }
     throw new RegistrationError(body.message || 'Could not save your details. Please try again.');
@@ -231,10 +231,10 @@ export async function registerCustomer(name: string, email: string): Promise<voi
   useAuth.getState().setUser(appUser);
 }
 
-/** Ends the Supabase session. The full sign-out (store included) is signOut in auth.ts. */
+/** Ends the Supabase session in this browser. The full sign-out (store included) is signOut in auth.ts. */
 export async function signOutOtp(): Promise<void> {
   if (!supabase) return;
-  await supabase.auth.signOut();
+  await supabase.auth.signOut(THIS_DEVICE_ONLY);
 }
 
 /**
@@ -443,8 +443,8 @@ if (supabase) {
         window.dispatchEvent(new CustomEvent('open-auth-modal', { detail: { mode: 'login' } }));
       }
     },
-    // A staff sign-in past its week (firebaseAuth.ts): end it cleanly.
-    endSession: async () => { await sb.auth.signOut().catch(() => {}); },
+    // A staff sign-in past its limit (firebaseAuth.ts): end it cleanly, here only.
+    endSession: async () => { await sb.auth.signOut(THIS_DEVICE_ONLY).catch(() => {}); },
     setLoading: (loading) => useAuth.getState().setLoading(loading),
     // A set-password link signs in only to set the password. It is never an
     // account session: the set-password page uses it, then signs out.
@@ -497,7 +497,7 @@ export async function signInStaffWithPassword(email: string, password: string): 
   }
   const me = await fetchMe();
   if (!me.user) {
-    await client().auth.signOut().catch(() => {});
+    await client().auth.signOut(THIS_DEVICE_ONLY).catch(() => {});
     throw new NoAccountError('This login is not linked to a staff account. Ask an admin to check it.');
   }
   claimAuth('supabase');

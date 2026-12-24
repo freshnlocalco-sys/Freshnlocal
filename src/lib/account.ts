@@ -50,7 +50,7 @@ async function post<T>(path: string, body: Record<string, unknown> = {}): Promis
 
 /**
  * The account behind the current Supabase session, whoever it is, or null.
- * `expired`: a staff sign-in (password or WhatsApp code) past its week. `shared`: a WhatsApp
+ * `expired`: a staff sign-in (password or WhatsApp code) past its limit. `shared`: a WhatsApp
  * code for a number that is on more than one staff account. `unknown`: the
  * check could not be completed, so `user: null` says nothing either way.
  */

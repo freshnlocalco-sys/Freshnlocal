@@ -12,8 +12,10 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createClient } from '@supabase/supabase-js';
 import {
-  checkAccount, createSessionSync, meReplyIsUnknown, RECHECK_DELAYS_MS,
+  checkAccount, createSessionSync, meReplyIsUnknown, RECHECK_DELAYS_MS, THIS_DEVICE_ONLY,
   type AccountCheck, type SessionLike,
 } from './src/lib/sessionSync.ts';
 
@@ -258,5 +260,54 @@ describe('meReplyIsUnknown', () => {
     assert.equal(meReplyIsUnknown(401), false);
     assert.equal(meReplyIsUnknown(403), false);
     for (const s of [undefined, 0, 200, 408, 429, 500, 502, 503, 504]) assert.equal(meReplyIsUnknown(s), true, String(s));
+  });
+});
+
+/**
+ * The real Supabase library against a fake auth server holding two sessions of
+ * one account. Staff share logins, so a sign-out on one device must not reach
+ * the others (24 Dec 2026).
+ */
+describe('signing out of one device', () => {
+  async function phoneSignsOut(options?: { scope: 'local' | 'global' }) {
+    const live = new Set(['laptop', 'phone']);
+    const part = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    const token = `${part({ alg: 'HS256', typ: 'JWT' })}.${part({ sub: 'u1', exp, session_id: 'phone' })}.c2ln`;
+    const store = new Map([['k', JSON.stringify({
+      access_token: token, refresh_token: 'r', token_type: 'bearer', expires_in: 3600, expires_at: exp, user: { id: 'u1' },
+    })]]);
+    const sb = createClient('http://auth.test', 'anon', {
+      global: {
+        fetch: (async (input: string | URL) => {
+          const url = new URL(String(input));
+          assert.equal(url.pathname, '/auth/v1/logout');
+          if (url.searchParams.get('scope') === 'global') live.clear(); else live.delete('phone');
+          return new Response(null, { status: 204 });
+        }) as typeof fetch,
+      },
+      auth: {
+        storageKey: 'k', autoRefreshToken: false, detectSessionInUrl: false, persistSession: true,
+        storage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => { store.set(k, v); }, removeItem: k => { store.delete(k); } },
+      },
+    });
+    const { error } = await sb.auth.signOut(options);
+    assert.equal(error, null);
+    assert.equal(store.has('k'), false, 'this browser is signed out');
+    return [...live];
+  }
+
+  test('the fault: with no scope, the other device is signed out too', async () => {
+    assert.deepEqual(await phoneSignsOut(), []);
+  });
+
+  test('THIS_DEVICE_ONLY leaves the other device signed in', async () => {
+    assert.deepEqual(await phoneSignsOut(THIS_DEVICE_ONLY), ['laptop']);
+  });
+
+  test('no sign-out in the page code falls back to the all-devices default', () => {
+    for (const f of ['src/lib/auth.ts', 'src/lib/otpAuth.ts', 'src/pages/SetPassword.tsx']) {
+      assert.doesNotMatch(readFileSync(new URL(f, import.meta.url), 'utf8'), /auth\.signOut\(\s*\)/, f);
+    }
   });
 });

@@ -20,7 +20,7 @@
  *
  *   user      the account was read                      -> signed in
  *   none      the session is real but has no account    -> signed out
- *   expired   a staff sign-in past its week             -> end the session
+ *   expired   a staff sign-in past its limit            -> end the session
  *   unknown   the check could not be completed          -> leave the page as
  *             it is and try again, a bounded number of times
  *
@@ -33,6 +33,20 @@
  */
 
 import type { AppUser } from './auth';
+
+/**
+ * Sign out of THIS browser only. Pass it to every supabase.auth.signOut().
+ *
+ * With no argument the library's scope is 'global', which ends every session of
+ * the account, on every device. On a shared staff login, one person pressing
+ * Sign out -- or one old browser reaching its sign-in limit -- threw everybody
+ * else on that login out as well, within the hour their access token had left.
+ * That can end a staff sign-in long before its limit (found 24 Dec 2026).
+ *
+ * The one deliberate exception is the set-password page: a new password should
+ * end the sessions made with the old one.
+ */
+export const THIS_DEVICE_ONLY = { scope: 'local' } as const;
 
 /** The customer row read straight from Supabase under the customer's own token. */
 export interface CustomerRead {

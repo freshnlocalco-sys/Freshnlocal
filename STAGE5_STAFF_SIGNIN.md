@@ -26,11 +26,11 @@ Status: **built on `dev`, 30 Nov 2026. Not released. No staff logins created yet
 
 | Method | Acts as |
 |---|---|
-| password | The `web_users` row linked to the login, any role, **if the password was entered within 7 days** (`PASSWORD_HOURS`) |
-| WhatsApp code (`otp`) | The staff account if the phone is exactly one staff member's **and the code was entered within 7 days** (`STAFF_PHONE_HOURS`). A number on several staff accounts is refused. Otherwise the linked customer row, with no time limit. |
+| password | The `web_users` row linked to the login, any role, **if the password was entered within 15 days** (`PASSWORD_HOURS`) |
+| WhatsApp code (`otp`) | The staff account if the phone is exactly one staff member's **and the code was entered within 15 days** (`STAFF_PHONE_HOURS`). A number on several staff accounts is refused. Otherwise the linked customer row, with no time limit. |
 | anything else (set-password link, magic link) | Customer rows only |
 
-A staff sign-in lasts **one week** from when the password or the code was entered, whichever way they signed in (owner, 11 Dec 2026). It was 12 hours for a WhatsApp code and unlimited for a password. The clock is the sign-in time inside the token (`amr`), which renewing the token does not move, and it is checked on the server on every request. An old phone session cannot keep admin rights for ever, or gain them long after a number is added to a staff row: the window for both is now a week, not 12 hours.
+A staff sign-in lasts **15 days** from when the password or the code was entered, whichever way they signed in (owner, 24 Dec 2026; one week from 11 Dec). Before that it was 12 hours for a WhatsApp code and unlimited for a password. The clock is the sign-in time inside the token (`amr`), which renewing the token does not move, and it is checked on the server on every request. An old phone session cannot keep admin rights for ever, or gain them long after a number is added to a staff row: the window for both is now 15 days.
 
 **Routes**, added to existing functions, so no new Vercel function (`accountServer.ts`):
 
@@ -43,7 +43,7 @@ A staff sign-in lasts **one week** from when the password or the code was entere
 
 **Browser:**
 - `src/lib/firebase.ts` keeps its name and contains no Firebase (Stage 7 renames it).
-- The session listener uses the customer's own row, or `/me` for staff and HoReCa. It ends a staff session past its week. Since 11 Dec it signs nobody out on a check that could not be completed; see "Staying signed in".
+- The session listener uses the customer's own row, or `/me` for staff and HoReCa. It ends a staff session past its 15 days. Since 11 Dec it signs nobody out on a check that could not be completed; see "Staying signed in".
 - The staff form and the dashboard sign-in are sign-in only, email + password. "Forgot password?" says to ask an admin.
 - Checkout's "Proceed with phone number / Login" opened **Google** sign-in; it now opens the phone form.
 - "Make Admin" asks first. Role buttons show only to admins, never on their own row.
@@ -59,8 +59,8 @@ A staff sign-in lasts **one week** from when the password or the code was entere
 | Threat | Control | Test (`accountServer.test.ts`) |
 |---|---|---|
 | Anyone becomes admin by choosing an email | Roles only from `web_users`; auto-admin code deleted | code removed |
-| A WhatsApp code becomes a long-lived admin session | Staff via phone only within 7 days of the code (12 h until 11 Dec; the owner accepted the longer window) | "older than 168 h is refused" |
-| A staff browser left signed in for ever | Password sign-ins end after 7 days, server-side | "a password entered 8 days ago is refused", "reaches no staff route" |
+| A WhatsApp code becomes a long-lived admin session | Staff via phone only within 15 days of the code (12 h until 11 Dec, 7 days until 24 Dec; the owner accepted the longer window) | "older than 360 h is refused" |
+| A staff browser left signed in for ever | Password sign-ins end after 15 days, server-side | "a password entered 16 days ago is refused", "reaches no staff route" |
 | A shared number picks the wrong staff account | Refused, not guessed | "more than one staff account is refused" |
 | A set-password link used as a staff session | Recovery sessions act as customers only | "set-password session never acts as staff" |
 | A staff member promotes someone or themself | Admin only; never own role; known roles | three role tests |
@@ -68,7 +68,7 @@ A staff sign-in lasts **one week** from when the password or the code was entere
 
 ## Staying signed in (11 Dec 2026)
 
-**How long a sign-in lasts.** Customers have no time limit. Staff and the HoReCa account are signed out one week after they signed in, by password or by WhatsApp code. Supabase's own limits are all off (Authentication → Sessions: time-box 0, inactivity timeout 0, single session off; checked 11 Dec). The access token lasts an hour and renews itself. The only timer is that staff week, above.
+**How long a sign-in lasts.** Customers have no time limit. Staff and the HoReCa account are signed out 15 days after they signed in, by password or by WhatsApp code. Supabase's own limits are all off (Authentication → Sessions: time-box 0, inactivity timeout 0, single session off; checked 11 Dec). The access token lasts an hour and renews itself. The only timer is that staff limit, above.
 
 **The bug.** Customers reported being signed out "after a day". Their sessions were intact. When the account check made as the page opens could not be completed (no signal yet, a dropped request, Supabase answering 503), the page treated "could not check" as "signed out": it cleared the user and, for a phone session, opened the login form. After an hour away it did not recover without a reload, because the renewal that eventually succeeded raised an event the listener ignored.
 
@@ -78,14 +78,16 @@ A staff sign-in lasts **one week** from when the password or the code was entere
 |---|---|---|
 | `user` | Account read | Signed in |
 | `none` | Real session, no account behind it | Signed out (registration form for an unfinished phone sign-up) |
-| `expired` | Staff sign-in (password or WhatsApp) past 7 days | Session ended |
+| `expired` | Staff sign-in (password or WhatsApp) past 15 days | Session ended |
 | `unknown` | The check could not be completed | Unchanged; retried after 2, 5, 15, 30 s, then every 60 s, 8 times in all, and at once when the connection or the tab comes back |
 
 - The name kept on screen during `unknown` is display only. Every request is still authorized on the server from the token.
 - `/api/account/*` now answers **503 `DEPENDENCY_ERROR`** when Supabase could not be asked, instead of 401. A refused token is still 401. Nobody is let in either way (`CallerLookup.transient`, `firebaseAuth.ts`).
 - Tests: `sessionSync.test.ts` (20) and "when Supabase cannot be asked" in `accountServer.test.ts` (6).
 
-**Not covered by this.** A phone keeps a separate sign-in for each browser: Safari, the home-screen app on an iPhone, and the browser that opens inside WhatsApp or Instagram. A customer signed in in one looks signed out in another. Pressing Sign out ends that account's sessions on every device.
+**Not covered by this.** A phone keeps a separate sign-in for each browser: Safari, the home-screen app on an iPhone, and the browser that opens inside WhatsApp or Instagram. A customer signed in in one looks signed out in another.
+
+**Sign out ends this browser only (24 Dec 2026).** Staff reported being signed out after about a day, well inside the limit. The page called Supabase's `signOut()` with no scope, and the library's default is every device of that account. So one person pressing Sign out on a shared login, or one old browser reaching the limit, signed the others out within the hour. Every call now passes `THIS_DEVICE_ONLY` (`sessionSync.ts`). The set-password page still ends every session, on purpose. To cut off a lost phone, change that account's role or remove it, or have the person set a new password.
 
 ## Known limits
 
