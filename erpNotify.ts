@@ -42,10 +42,10 @@ export async function notifyErpOfNewOrder(orderNumber: string): Promise<void> {
 }
 
 /**
- * Same call, for a change to an existing order (the shop cancelling it). The
- * ERP route runs its import and then sends any WhatsApp updates the database
- * queued -- for a cancel, the customer's "cancelled" message. The body is still
- * ignored, so this names nothing the ERP has to trust. Never throws.
+ * Same call, for a change to an existing order (cancelled, shipped, delivered,
+ * ready, collected). The ERP route runs its import and then sends any WhatsApp
+ * updates the database queued for the customer. The body is still ignored, so
+ * this names nothing the ERP has to trust. Never throws.
  */
 export async function notifyErpOfOrderChange(label: string): Promise<void> {
   await notifyErpOfNewOrder(label);

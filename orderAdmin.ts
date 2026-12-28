@@ -98,6 +98,9 @@ async function sbGet<T>(path: string): Promise<T> {
 /** Every status the dashboard offers, delivery and pickup. Anything else is refused. */
 export const ORDER_STATUSES = ['pending', 'confirmed', 'shipped', 'delivered', 'ready', 'takeaway', 'cancelled'] as const;
 
+/** The statuses a customer gets a WhatsApp message for. 'confirmed' has none. */
+const MESSAGED_STATUSES: ReadonlySet<string> = new Set(['shipped', 'delivered', 'ready', 'takeaway', 'cancelled']);
+
 /** Same form as every order id: the 20-character ids checkout mints. */
 export const ORDER_ID_RE = /^[A-Za-z0-9]{1,64}$/;
 
@@ -342,8 +345,9 @@ async function opStatus(orderId: string, status: string, pointsAwarded: boolean,
   if (!(await patchLiveOrder(orderId, fields))) return { status: 404, body: { error: 'No such order.' } };
   const emailSent = await sendDueEmail(orderId);
   if (reasonSaved) changed.push('cancel_reason');
-  // A cancel queues the customer's WhatsApp message; ask the ERP to send it now.
-  if (status === 'cancelled' && row.status !== 'cancelled') await notifyErpOfOrderChange(`cancel ${orderId}`);
+  // These queue the customer's WhatsApp message (a database trigger decides
+  // which, supabase_order_messages_website_status.sql); ask the ERP to send it now.
+  if (MESSAGED_STATUSES.has(status) && row.status !== status) await notifyErpOfOrderChange(`${status} ${orderId}`);
   return { status: 200, body: { ok: true, order: await loadShaped(orderId), emailSent, changed } };
 }
 
