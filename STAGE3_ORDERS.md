@@ -43,7 +43,7 @@ After this stage, Firebase holds no order data in use:
 |---|---|---|
 | `list` | – | Live orders, newest first (up to 2,000), in the shape the dashboard already renders, email flags included |
 | `since` | `after` (epoch ms) | Orders created after that moment: id, number, total, time. Used by the new-order alert |
-| `status` | `orderId, status, pointsAwarded?` | Sets the status (one of `pending confirmed shipped delivered ready takeaway cancelled`). `pointsAwarded` marks an order that earns nothing as done, with its timestamp. Sends the due email if emails are on |
+| `status` | `orderId, status, pointsAwarded?` | Sets the status (one of `pending confirmed shipped delivered ready takeaway cancelled`). `pointsAwarded` marks an order that earns nothing as done, with its timestamp. Sends the due email if emails are on. Every status except `pending` and `confirmed` also asks the ERP to send the customer's WhatsApp message (fresh-n-local/ORDER_MESSAGES.md) |
 | `lines` | `orderId, items[], queueRatesEmail?` | Replaces the lines (up to 200; each checked; unknown product fields dropped). Writes lines first, then the server-computed total |
 | `ratesEmail` | `orderId` | Queues the rates email; sends it if emails are on |
 | `delete` | `orderId` | Soft delete, then the cancellation email |

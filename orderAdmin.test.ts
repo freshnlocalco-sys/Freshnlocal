@@ -297,6 +297,53 @@ describe('handleOrderAdmin', () => {
     assert.equal(order.cancel_reason, undefined);
   });
 
+  describe('asking the ERP to send the WhatsApp message', () => {
+    let nudges: number;
+    let erpDown: boolean;
+    beforeEach(() => {
+      process.env.ERP_BASE_URL = 'https://erp.invalid';
+      process.env.WEBSITE_IMPORT_SECRET = 'synthetic';
+      nudges = 0;
+      erpDown = false;
+      const inner = globalThis.fetch;
+      globalThis.fetch = (async (input: string | URL, init: RequestInit = {}) => {
+        if (String(input).startsWith('https://erp.invalid')) {
+          nudges++;
+          if (erpDown) throw new Error('unreachable');
+          return new Response('{}', { status: 202 });
+        }
+        return inner(input, init);
+      }) as typeof fetch;
+    });
+    const set = (status: string) => handleOrderAdmin({ op: 'status', orderId: 'ORD1', status, idToken: 'good' });
+
+    for (const status of ['shipped', 'delivered', 'ready', 'takeaway', 'cancelled']) {
+      test(`${status}: asked once, and not again when saved again`, async () => {
+        assert.equal((await set(status)).status, 200);
+        assert.equal(nudges, 1);
+        await set(status);
+        assert.equal(nudges, 1);
+      });
+    }
+
+    test('confirmed has no message, so nothing is asked', async () => {
+      await set('confirmed');
+      assert.equal(nudges, 0);
+    });
+
+    test('a customer cannot trigger one', async () => {
+      role = 'customer';
+      assert.equal((await set('shipped')).status, 403);
+      assert.equal(nudges, 0);
+    });
+
+    test('the ERP being unreachable does not stop the status change', async () => {
+      erpDown = true;
+      assert.equal((await set('delivered')).status, 200);
+      assert.equal(order.status, 'delivered');
+    });
+  });
+
   test('status on a deleted or missing order is 404 and writes nothing', async () => {
     order.is_deleted = true;
     const r = await handleOrderAdmin({ op: 'status', orderId: 'ORD1', status: 'shipped', idToken: 'good' });
