@@ -276,15 +276,22 @@ export function generateSingleSlipHtml(order: any, options: ThermalPrintOptions 
   `;
 }
 
-export function generateThermalStyles(paperWidth: '80mm' | '58mm' = '80mm'): string {
-  const widthMm = paperWidth === '58mm' ? '54mm' : '76mm';
-  const widthPx = paperWidth === '58mm' ? '220px' : '300px';
+/**
+ * The slip's styles. No `size` in @page: CSS has no "80 mm wide, any length",
+ * so browsers ignored the `80mm auto` this used to say, and Chrome SHRINKS a
+ * page longer than the printer's own paper. The printer's setting decides the
+ * width and where a long slip is cut. The slip fills the width the printer
+ * reports, and --u, the unit its text is measured in, follows it: 1.4px on
+ * 80 mm (so 12 units print as 17px). `numbered` prints "Page 1 of 2" on each
+ * piece; only for one order per print. Same rules as the ERP's lib/printPaper.ts.
+ */
+export function generateThermalStyles(paperWidth: '80mm' | '58mm' = '80mm', numbered = false): string {
+  const pageRule = numbered
+    ? '@page { margin: 5mm 0 0; @top-center { content: "Page " counter(page) " of " counter(pages); font: 700 12px Arial, sans-serif; color: #000; } }'
+    : '@page { margin: 0; }';
 
   return `
-    @page {
-      size: ${paperWidth} auto;
-      margin: 0;
-    }
+    ${pageRule}
     .thermal-slip, .thermal-slip * {
       box-sizing: border-box;
       -webkit-print-color-adjust: exact;
@@ -299,34 +306,22 @@ export function generateThermalStyles(paperWidth: '80mm' | '58mm' = '80mm'): str
       }
     }
     .thermal-slip {
-      width: ${widthPx};
-      max-width: ${widthMm};
+      container-type: inline-size;
+      --u: clamp(1px, 0.463cqw, 1.7px);
+      width: 100%;
+      max-width: ${paperWidth === '58mm' ? '58mm' : '120mm'};
       margin: 0 auto;
-      padding: 6px 4px 16px 4px;
+      padding: 1mm 2mm 10mm;
       background: #fff;
       color: #000;
       page-break-after: always;
       break-after: page;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, monospace;
-      font-size: 12px;
+      font-weight: 600;
       line-height: 1.25;
     }
-      margin: 0 auto;
-      padding: 6px 4px 16px 4px;
-      background: #fff;
-      color: #000;
-      page-break-after: always;
-      break-after: page;
-    }
-    .width-58 {
-      width: 216px;
-      max-width: 54mm;
-      font-size: 11px;
-    }
-    .width-80 {
-      width: 296px;
-      max-width: 76mm;
-      font-size: 12px;
+    :where(.thermal-slip) > * {
+      font-size: calc(12 * var(--u));
     }
     .center {
       text-align: center;
@@ -341,18 +336,18 @@ export function generateThermalStyles(paperWidth: '80mm' | '58mm' = '80mm'): str
       font-style: italic;
     }
     .text-lg {
-      font-size: 16px;
+      font-size: calc(16 * var(--u));
       letter-spacing: 0.5px;
     }
     .text-md {
-      font-size: 14px;
+      font-size: calc(14 * var(--u));
       letter-spacing: 0.5px;
     }
     .text-sm {
-      font-size: 12px;
+      font-size: calc(12 * var(--u));
     }
     .text-xs {
-      font-size: 10.5px;
+      font-size: calc(10.5 * var(--u));
     }
     .divider-double {
       border-top: 2px dashed #000;
@@ -384,12 +379,12 @@ export function generateThermalStyles(paperWidth: '80mm' | '58mm' = '80mm'): str
       vertical-align: top;
     }
     .phone-number {
-      font-size: 13px;
+      font-size: calc(13 * var(--u));
       letter-spacing: 0.5px;
       margin: 2px 0;
     }
     .customer-email {
-      font-size: 11px;
+      font-size: calc(11 * var(--u));
       font-weight: bold;
       font-family: monospace;
       word-break: break-all;
@@ -410,10 +405,10 @@ export function generateThermalStyles(paperWidth: '80mm' | '58mm' = '80mm'): str
     .items-header {
       display: flex;
       padding: 2px 0;
-      font-size: 11px;
+      font-size: calc(11 * var(--u));
     }
     .col-chk {
-      width: 22px;
+      width: calc(22 * var(--u));
       text-align: center;
       flex-shrink: 0;
     }
@@ -422,16 +417,17 @@ export function generateThermalStyles(paperWidth: '80mm' | '58mm' = '80mm'): str
       padding-left: 2px;
     }
     .col-qty {
-      width: 36px;
+      width: calc(36 * var(--u));
       flex-shrink: 0;
     }
     .col-price {
-      width: 52px;
+      width: calc(52 * var(--u));
       flex-shrink: 0;
     }
     .item-row {
       padding: 4px 0;
-      border-bottom: 1px dotted #ccc;
+      border-bottom: 1px dashed #000;
+      break-inside: avoid;
     }
     .item-row:last-child {
       border-bottom: none;
@@ -442,36 +438,36 @@ export function generateThermalStyles(paperWidth: '80mm' | '58mm' = '80mm'): str
       line-height: 1.2;
     }
     .checkbox {
-      width: 22px;
+      width: calc(22 * var(--u));
       font-family: monospace;
       font-weight: bold;
-      font-size: 12px;
+      font-size: calc(12 * var(--u));
       flex-shrink: 0;
     }
     .item-num {
-      width: 20px;
+      width: calc(20 * var(--u));
       flex-shrink: 0;
-      font-size: 10px;
+      font-size: calc(10 * var(--u));
     }
     .item-name {
       flex: 1;
-      font-size: 11.5px;
+      font-size: calc(11.5 * var(--u));
       word-break: break-word;
       padding-right: 4px;
     }
     .item-qty {
-      width: 36px;
+      width: calc(36 * var(--u));
       flex-shrink: 0;
-      font-size: 12px;
+      font-size: calc(12 * var(--u));
     }
     .item-amt {
-      width: 52px;
+      width: calc(52 * var(--u));
       flex-shrink: 0;
-      font-size: 11px;
+      font-size: calc(11 * var(--u));
     }
     .item-sub {
-      padding-left: 22px;
-      color: #333;
+      padding-left: calc(22 * var(--u));
+      color: #000;
       margin-top: 1px;
     }
     .unit-badge {
@@ -481,7 +477,7 @@ export function generateThermalStyles(paperWidth: '80mm' | '58mm' = '80mm'): str
       font-weight: bold;
       border-radius: 2px;
       margin-right: 4px;
-      font-size: 9.5px;
+      font-size: calc(9.5 * var(--u));
     }
     .total-qty-badge {
       display: inline-block;
@@ -490,7 +486,7 @@ export function generateThermalStyles(paperWidth: '80mm' | '58mm' = '80mm'): str
       font-weight: 900;
       border-radius: 2px;
       margin-left: 3px;
-      font-size: 10px;
+      font-size: calc(10 * var(--u));
       background: #f4f4f4;
       color: #000;
       letter-spacing: 0.2px;
@@ -499,14 +495,14 @@ export function generateThermalStyles(paperWidth: '80mm' | '58mm' = '80mm'): str
       display: flex;
       justify-content: space-between;
       padding: 4px 0;
-      font-size: 11px;
+      font-size: calc(11 * var(--u));
     }
     .badge-count {
-      font-size: 12px;
+      font-size: calc(12 * var(--u));
       text-decoration: underline;
     }
     .total-row {
-      font-size: 13px;
+      font-size: calc(13 * var(--u));
       border-top: 1px solid #000;
     }
     .total-row td {
@@ -515,7 +511,7 @@ export function generateThermalStyles(paperWidth: '80mm' | '58mm' = '80mm'): str
     .cut-indicator {
       margin-top: 14px;
       letter-spacing: 1px;
-      color: #666;
+      color: #000;
     }
     @media print {
       body {
@@ -648,7 +644,7 @@ export function printThermalSlip(order: any, options: ThermalPrintOptions = {}):
   const slipHtml = generateSingleSlipHtml(order, options);
   dispatchDirectPrint(
     slipHtml,
-    generateThermalStyles(options.paperWidth || '80mm'),
+    generateThermalStyles(options.paperWidth || '80mm', true),
     `Packing Slip - ${order.orderNumber || order.id}`
   );
 }
@@ -662,7 +658,7 @@ export function printBatchThermalSlips(orders: any[], options: ThermalPrintOptio
   const slipsHtml = orders.map(ord => generateSingleSlipHtml(ord, options)).join('\n');
   dispatchDirectPrint(
     slipsHtml,
-    generateThermalStyles(options.paperWidth || '80mm'),
+    generateThermalStyles(options.paperWidth || '80mm', orders.length === 1),
     `Batch Packing Slips (${orders.length} Orders)`
   );
 }
