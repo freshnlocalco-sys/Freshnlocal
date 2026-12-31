@@ -1,16 +1,17 @@
 import React, { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { searchOptions, type SelectOption } from '../lib/optionSearch';
+import { needsSearch, searchOptions, startingWith, type SelectOption } from '../lib/optionSearch';
 
 /**
- * Every dropdown in the app: a <select> with a search bar on top of its list
- * (31 Dec 2026, owner's request). Written the same way as a <select>:
+ * Every dropdown in the app: a <select> whose list, when it is a long one, has
+ * a search bar on top (31 Dec 2026, owner's request; a list of 5 or fewer has
+ * none, `needsSearch`). Written the same way as a <select>:
  *
  *   <SearchSelect value={v} onChange={e => setV(e.target.value)} className="…">
  *     <option value="">Choose…</option>
  *   </SearchSelect>
  *
- * searchSelect.test.ts refuses a plain <select>, so new dropdowns get the
- * search bar too. The ERP has the same component.
+ * searchSelect.test.ts refuses a plain <select>, so new dropdowns follow
+ * the same rule. The ERP has the same component.
  *
  * The list is a browser popover: it is drawn above everything, so a pop-up or
  * a scrolling table never cuts it off, and Android's Back closes it.
@@ -154,12 +155,17 @@ function Panel({ anchor, listId, options, selected, initial, label, onPick, onCl
   onPick: (option: SelectOption) => void;
   onClose: (refocus: boolean) => void;
 }) {
-  const [query, setQuery] = useState(initial);
+  // Settled on opening, so the bar never comes or goes under a finger.
+  const [searchable] = useState(() => needsSearch(options));
+  const [query, setQuery] = useState(searchable ? initial : '');
   // Rebuilt by the parent on each of its renders; the labels are what matters.
   const key = options.map(o => `${o.value}\u0000${o.label}\u0000${o.disabled}`).join('\u0001');
   const results = useMemo(() => searchOptions(query, options), [query, key]);
   const isSelected = (o: SelectOption) => o.value === selected?.value && o.label === selected.label;
-  const [active, setActive] = useState(() => (initial ? 0 : Math.max(0, results.findIndex(isSelected))));
+  const [active, setActive] = useState(() => {
+    const chosen = Math.max(0, results.findIndex(isSelected));
+    return !initial ? chosen : searchable ? 0 : startingWith(initial, results, -1) ?? chosen;
+  });
   const panel = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
@@ -196,7 +202,7 @@ function Panel({ anchor, listId, options, selected, initial, label, onPick, onCl
     window.visualViewport?.addEventListener('scroll', place);
     // A short list on a touch screen can be read without the keyboard over it.
     const touch = window.matchMedia('(pointer: coarse)').matches;
-    (touch && options.length <= 10 && !initial ? el : input.current)?.focus({ preventScroll: true });
+    (!searchable ? list.current : touch && options.length <= 10 && !initial ? el : input.current)?.focus({ preventScroll: true });
     return () => {
       window.removeEventListener('scroll', moved, true);
       window.removeEventListener('resize', place);
@@ -223,8 +229,10 @@ function Panel({ anchor, listId, options, selected, initial, label, onPick, onCl
     if (e.nativeEvent.isComposing) return;
     if (e.key === 'ArrowDown') { e.preventDefault(); step(1); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); step(-1); }
-    else if (e.key === 'Enter') { e.preventDefault(); const o = results[active]; if (o && !o.disabled) onPick(o); }
+    else if (e.key === 'Enter' || (e.key === ' ' && !searchable)) { e.preventDefault(); const o = results[active]; if (o && !o.disabled) onPick(o); }
     else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); onClose(true); }
+    // A list without a search bar goes to the next choice with that letter, as a <select> does.
+    else if (!searchable && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); setActive(startingWith(e.key, results, active) ?? active); }
   };
 
   return (
@@ -239,7 +247,7 @@ function Panel({ anchor, listId, options, selected, initial, label, onPick, onCl
       style={{ margin: 0, right: 'auto', bottom: 'auto' }}
       className="fixed z-[200] flex flex-col overflow-hidden rounded-xl border border-border bg-white p-0 font-sans text-left text-sm font-normal normal-case tracking-normal whitespace-normal text-foreground shadow-2xl focus:outline-none"
     >
-      <div className="shrink-0 border-b border-border p-2">
+      {searchable && <div className="shrink-0 border-b border-border p-2">
         <input
           ref={input}
           type="text"
@@ -258,8 +266,13 @@ function Panel({ anchor, listId, options, selected, initial, label, onPick, onCl
           onChange={e => { e.stopPropagation(); setQuery(e.target.value); setActive(0); }}
           className="w-full min-h-10 rounded-lg border border-border bg-white px-3 text-sm pointer-coarse:text-base text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary"
         />
-      </div>
-      <ul ref={list} id={listId} role="listbox" aria-label={label} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain py-1">
+      </div>}
+      <ul
+        ref={list} id={listId} role="listbox" aria-label={label}
+        tabIndex={searchable ? undefined : -1}
+        aria-activedescendant={!searchable && results[active] ? `${listId}-${active}` : undefined}
+        className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain py-1 focus:outline-none"
+      >
         {results.map((o, i) => (
           <li
             key={`${o.value}|${i}`}
