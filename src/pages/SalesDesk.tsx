@@ -20,6 +20,7 @@ import {
   findCustomers, placeOrder, quoteBasket, salesOrders, SalesError,
   type Method, type OrderFilter, type OrderTotals, type Quote, type SalesCustomer, type SalesOrder,
 } from '../lib/salesDesk';
+import SearchSelect from '../components/SearchSelect';
 
 const INPUT = 'w-full border border-border rounded-lg bg-white px-3 py-2.5 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20';
 const PRIMARY = 'rounded-lg bg-primary px-5 py-2.5 text-sm font-bold text-foreground hover:brightness-95 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground';
@@ -143,18 +144,18 @@ function OrdersTab({ refresh }: { refresh: number }) {
         </label>
         <label className={`${LABEL} !block`}>
           <span className="flex items-center gap-1.5"><Filter aria-hidden className="h-3 w-3" /> Status</span>
-          <select value={picked.status} onChange={e => set({ status: e.target.value })} className={`${FILTER} cursor-pointer`}>
+          <SearchSelect value={picked.status} onChange={e => set({ status: e.target.value })} className={`${FILTER} cursor-pointer`}>
             <option value="">Any status</option>
             {STATUSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-          </select>
+          </SearchSelect>
         </label>
         <label className={`${LABEL} !block`}>
           <span className="flex items-center gap-1.5"><Users aria-hidden className="h-3 w-3" /> Customer type</span>
-          <select value={picked.type} onChange={e => set({ type: e.target.value as typeof picked.type })} className={`${FILTER} cursor-pointer`}>
+          <SearchSelect value={picked.type} onChange={e => set({ type: e.target.value as typeof picked.type })} className={`${FILTER} cursor-pointer`}>
             <option value="">All orders</option>
             <option value="retail">Retail</option>
             <option value="hotel">HoReCa</option>
-          </select>
+          </SearchSelect>
         </label>
         <label className={`${LABEL} !block`}>
           <span className="flex items-center gap-1.5"><Calendar aria-hidden className="h-3 w-3" /> Start date</span>
@@ -303,10 +304,10 @@ function ProductPicker({ lines, onAdd, onQuantity }: {
           <input type="search" aria-label="Find a product" placeholder="Find a product by name or code" value={text}
             onChange={e => setText(e.target.value)} className={`${INPUT} pl-9`} />
         </div>
-        <select aria-label="Category" value={category} onChange={e => setCategory(e.target.value)} className={`${INPUT} cursor-pointer sm:w-60`}>
+        <SearchSelect aria-label="Category" value={category} onChange={e => setCategory(e.target.value)} className={`${INPUT} cursor-pointer sm:w-60`}>
           <option value="">All categories</option>
           {categories.map(([k, n]) => <option key={k} value={k}>{categoryLabel(k)} ({n})</option>)}
-        </select>
+        </SearchSelect>
       </div>
       {failed && <Problem>Products could not be loaded. <button type="button" className="cursor-pointer font-semibold underline" onClick={() => fetchProducts(true)}>Try again</button></Problem>}
       {!failed && !found.length && (loading && !sold.length ? (

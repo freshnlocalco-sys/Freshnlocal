@@ -24,6 +24,7 @@ import {
   EyeOff
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import SearchSelect from './SearchSelect';
 
 interface MetaCatalogSettingsProps {
   products?: Product[];
@@ -374,7 +375,7 @@ export function MetaCatalogSettings({ products = [] }: MetaCatalogSettingsProps)
                           </div>
                         ) : (
                           <div className="flex items-center gap-2">
-                            <select
+                            <SearchSelect
                               value={COMMON_META_CATEGORIES.includes(currentMapped) ? currentMapped : '__custom__'}
                               onChange={(e) => {
                                 const val = e.target.value;
@@ -396,7 +397,7 @@ export function MetaCatalogSettings({ products = [] }: MetaCatalogSettingsProps)
                                 <option value="__custom__">Custom: {currentMapped}</option>
                               )}
                               <option value="__custom__">+ Enter Custom Category Path...</option>
-                            </select>
+                            </SearchSelect>
 
                             <button
                               type="button"
