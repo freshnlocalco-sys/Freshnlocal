@@ -27,6 +27,7 @@ import { SalesDesk } from './SalesDesk';
 import { ThermalPackingSlipModal } from '../components/ThermalPackingSlipModal';
 import { printItemLabels, extractItemLabelData } from '../lib/thermalPrinter';
 import toast from 'react-hot-toast';
+import SearchSelect from '../components/SearchSelect';
 
 const STATUS_OPTIONS = [
   { value: 'pending', label: 'Pending', color: 'bg-amber-400' },
@@ -4508,19 +4509,19 @@ export function AdminDashboard() {
                 <div className="flex items-center gap-3 w-full sm:w-auto">
                   <div className="flex flex-col gap-1.5 w-full sm:w-auto">
                     <label className="text-[9px] sm:text-[10px] uppercase font-black tracking-widest text-muted-foreground flex items-center gap-1.5"><Filter className="w-3 h-3" /> Filter Status</label>
-                    <select 
+                    <SearchSelect 
                       value={filterStatus}
                       onChange={(e) => setFilterStatus(e.target.value)}
                       className="appearance-none border border-border/80 rounded-xl px-3 py-2.5 text-[10px] sm:text-xs bg-white focus:border-primary outline-none transition-colors w-full sm:w-[160px] uppercase font-black tracking-wider text-foreground cursor-pointer shadow-sm pr-8 bg-[url('data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%2300b853%22%20stroke-width%3D%223%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpolyline%20points%3D%226%209%2012%2015%2018%209%22%3E%3C%2Fpolyline%3E%3C%2Fsvg%3E')] bg-[length:12px_12px] bg-[right_12px_center] bg-no-repeat"
                     >
                       <option value="all">ANY STATUS</option>
                       {Array.from(new Map([...STATUS_OPTIONS, ...PICKUP_STATUS_OPTIONS].map(item => [item.value, item])).values()).map(opt => <option key={opt.value} value={opt.value}>{opt.label.toUpperCase()}</option>)}
-                    </select>
+                    </SearchSelect>
                   </div>
 
                   <div className="flex flex-col gap-1.5 w-full sm:w-auto">
                     <label className="text-[9px] sm:text-[10px] uppercase font-black tracking-widest text-muted-foreground flex items-center gap-1.5"><Users className="w-3 h-3" /> Customer Type</label>
-                    <select 
+                    <SearchSelect 
                       value={user?.role === 'horeca_admin' ? 'b2b' : filterCustomerType}
                       onChange={(e) => setFilterCustomerType(e.target.value)}
                       disabled={user?.role === 'horeca_admin'}
@@ -4529,7 +4530,7 @@ export function AdminDashboard() {
                       <option value="all">ALL ORDERS</option>
                       <option value="b2b">B2B (HORECA)</option>
                       <option value="b2c">B2C (RETAIL)</option>
-                    </select>
+                    </SearchSelect>
                   </div>
                 </div>
               <div className="flex flex-col sm:flex-row items-center gap-3 w-full sm:w-auto">
@@ -4893,7 +4894,7 @@ export function AdminDashboard() {
 
                             <div className="space-y-1">
                               <label className="block text-[8px] font-black uppercase tracking-wider text-muted-foreground">Base Unit</label>
-                              <select
+                              <SearchSelect
                                 className="w-full appearance-none border border-border rounded-xl px-2.5 py-2 pr-8 bg-white outline-none focus:border-primary text-foreground text-[10px] sm:text-xs font-bold bg-[url('data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%2300b853%22%20stroke-width%3D%223%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpolyline%20points%3D%226%209%2012%2015%2018%209%22%3E%3C%2Fpolyline%3E%3C%2Fsvg%3E')] bg-[length:10px_10px] bg-[right_8px_center] bg-no-repeat"
                                 value={normalizeBaseUnit(newProduct.baseUnit, 'Kg')}
                                 onChange={e => handleBasePriceChange('baseUnit', e.target.value)}
@@ -4901,7 +4902,7 @@ export function AdminDashboard() {
                                 {['Kg', 'Ltr', 'Pc', 'Pack', 'Box', 'Bottle', 'Can', 'Dozen', 'Bunch', 'Tray', 'Pouch', 'Jar', 'Carton', 'Crate', 'ft'].map(u => (
                                   <option key={u} value={u}>Per {u}</option>
                                 ))}
-                              </select>
+                              </SearchSelect>
                             </div>
                           </div>
 
@@ -4977,7 +4978,7 @@ export function AdminDashboard() {
                               updateProductWithBaseRecalc({ quantityValue: val, unit: uStr });
                             }} 
                           />
-                          <select
+                          <SearchSelect
                             className="w-18 sm:w-22 min-w-[65px] shrink-0 appearance-none border border-border rounded-xl sm:rounded-2xl px-2 sm:px-3 py-2.5 sm:py-3.5 pr-6 sm:pr-7 bg-white outline-none focus:border-primary text-foreground transition-colors text-[10px] sm:text-xs font-bold bg-[url('data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%2300b853%22%20stroke-width%3D%223%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpolyline%20points%3D%226%209%2012%2015%2018%209%22%3E%3C%2Fpolyline%3E%3C%2Fsvg%3E')] bg-[length:9px_9px] sm:bg-[length:11px_11px] bg-[right_6px_center] sm:bg-[right_8px_center] bg-no-repeat"
                             value={newProduct.quantityUnit || 'Kg'}
                             onChange={e => {
@@ -4989,7 +4990,7 @@ export function AdminDashboard() {
                             {['Kg', 'g', 'L', 'ml', 'Pc', 'Pack', 'Box', 'Bottle', 'Can', 'Dozen', 'Bunch', 'Tray', 'ft'].map(u => (
                               <option key={u} value={u}>{u}</option>
                             ))}
-                          </select>
+                          </SearchSelect>
                         </div>
                       </div>
 
@@ -5028,7 +5029,7 @@ export function AdminDashboard() {
                             value={newProduct.horecaQuantityValue || ''} 
                             onChange={e => setNewProduct({...newProduct, horecaQuantityValue: e.target.value, horecaUnit: e.target.value ? `${e.target.value} ${newProduct.horecaQuantityUnit || 'Kg'}` : ''})} 
                           />
-                          <select
+                          <SearchSelect
                             className="w-18 sm:w-22 min-w-[65px] shrink-0 appearance-none border border-border rounded-xl sm:rounded-2xl px-2 sm:px-3 py-2.5 sm:py-3.5 pr-6 sm:pr-7 bg-white outline-none focus:border-primary text-foreground transition-colors text-[10px] sm:text-xs font-bold bg-[url('data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%2300b853%22%20stroke-width%3D%223%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpolyline%20points%3D%226%209%2012%2015%2018%209%22%3E%3C%2Fpolyline%3E%3C%2Fsvg%3E')] bg-[length:9px_9px] sm:bg-[length:11px_11px] bg-[right_6px_center] sm:bg-[right_8px_center] bg-no-repeat"
                             value={newProduct.horecaQuantityUnit || 'Kg'}
                             onChange={e => setNewProduct({...newProduct, horecaQuantityUnit: e.target.value, horecaUnit: newProduct.horecaQuantityValue ? `${newProduct.horecaQuantityValue} ${e.target.value}` : ''})}
@@ -5036,7 +5037,7 @@ export function AdminDashboard() {
                             {['Kg', 'g', 'L', 'ml', 'Pc', 'Pack', 'Box', 'Bottle', 'Can', 'Dozen', 'Bunch', 'Tray', 'ft'].map(u => (
                               <option key={u} value={u}>{u}</option>
                             ))}
-                          </select>
+                          </SearchSelect>
                         </div>
                       </div>
                     
@@ -5128,7 +5129,7 @@ export function AdminDashboard() {
                                       }}
                                       className="flex-1 min-w-[60px] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none border border-border rounded-xl sm:rounded-2xl px-2.5 sm:px-3 py-2.5 sm:py-3.5 bg-white outline-none focus:border-primary text-foreground transition-colors text-[10px] sm:text-xs"
                                     />
-                                    <select
+                                    <SearchSelect
                                       className="w-18 sm:w-22 min-w-[65px] shrink-0 appearance-none border border-border rounded-xl sm:rounded-2xl px-2 sm:px-3 py-2.5 sm:py-3.5 pr-6 sm:pr-7 bg-white outline-none focus:border-primary text-foreground transition-colors text-[10px] sm:text-xs font-bold bg-[url('data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%2300b853%22%20stroke-width%3D%223%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpolyline%20points%3D%226%209%2012%2015%2018%209%22%3E%3C%2Fpolyline%3E%3C%2Fsvg%3E')] bg-[length:9px_9px] sm:bg-[length:11px_11px] bg-[right_6px_center] sm:bg-[right_8px_center] bg-no-repeat"
                                       value={variant.quantityUnit || 'Kg'}
                                       onChange={(e) => {
@@ -5142,7 +5143,7 @@ export function AdminDashboard() {
                                       {['Kg', 'g', 'L', 'ml', 'Pc', 'Pack', 'Box', 'Bottle', 'Can', 'Dozen', 'Bunch', 'Tray', 'ft'].map(u => (
                                         <option key={u} value={u}>{u}</option>
                                       ))}
-                                    </select>
+                                    </SearchSelect>
                                     {(variant.quantityUnit === 'Pack' || variant.quantityUnit === 'Box' || variant.quantityUnit === 'Tray' || variant.quantityUnit === 'Dozen' || variant.quantityUnit === 'Pc') && (
                                       <input 
                                         type="text"
@@ -5177,7 +5178,7 @@ export function AdminDashboard() {
                                       }}
                                       className="flex-1 min-w-0 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none border border-border rounded-xl sm:rounded-2xl px-2.5 sm:px-3 py-2.5 sm:py-3.5 bg-white outline-none focus:border-primary text-foreground transition-colors text-[10px] sm:text-xs"
                                     />
-                                    <select
+                                    <SearchSelect
                                       className="w-18 sm:w-22 min-w-[65px] shrink-0 appearance-none border border-border rounded-xl sm:rounded-2xl px-2 sm:px-3 py-2.5 sm:py-3.5 pr-6 sm:pr-7 bg-white outline-none focus:border-primary text-foreground transition-colors text-[10px] sm:text-xs font-bold bg-[url('data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%2300b853%22%20stroke-width%3D%223%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpolyline%20points%3D%226%209%2012%2015%2018%209%22%3E%3C%2Fpolyline%3E%3C%2Fsvg%3E')] bg-[length:9px_9px] sm:bg-[length:11px_11px] bg-[right_6px_center] sm:bg-[right_8px_center] bg-no-repeat"
                                       value={variant.horecaQuantityUnit || 'Kg'}
                                       onChange={(e) => {
@@ -5190,7 +5191,7 @@ export function AdminDashboard() {
                                       {['Kg', 'g', 'L', 'ml', 'Pc', 'Pack', 'Box', 'Bottle', 'Can', 'Dozen', 'Bunch', 'Tray', 'ft'].map(u => (
                                         <option key={u} value={u}>{u}</option>
                                       ))}
-                                    </select>
+                                    </SearchSelect>
                                   </div>
                                 </div>
                               </div>
@@ -5203,7 +5204,7 @@ export function AdminDashboard() {
                     {productSection === 'veg-fruits' ? (
                         <div className="space-y-1.5 sm:space-y-2">
                           <label className="block text-[8px] font-black uppercase tracking-[0.2em] text-[#059669] font-extrabold">Produce Category</label>
-                          <select 
+                          <SearchSelect 
                             className="w-full appearance-none border border-border rounded-xl sm:rounded-2xl py-2.5 sm:py-3.5 pl-3 sm:pl-4 pr-10 bg-white outline-none focus:border-primary text-foreground transition-colors text-[9px] sm:text-[10px] uppercase font-bold tracking-wider bg-[url('data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%2300b853%22%20stroke-width%3D%223%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpolyline%20points%3D%226%209%2012%2015%2018%209%22%3E%3C%2Fpolyline%3E%3C%2Fsvg%3E')] bg-[length:14px_14px] bg-[right_14px_center] bg-no-repeat" 
                             value={newProduct.category === 'fnl juices' ? (productCategories[0]?.toLowerCase() || 'indian fruits') : newProduct.category} 
                             onChange={e => setNewProduct({...newProduct, category: e.target.value})}
@@ -5211,12 +5212,12 @@ export function AdminDashboard() {
                             {productCategories.map(cat => cat ? (
                               <option key={cat} value={cat.toLowerCase()}>{cat}</option>
                             ) : null)}
-                          </select>
+                          </SearchSelect>
                         </div>
                       ) : (
                         <div className="space-y-1.5 sm:space-y-2">
                           <label className="block text-[8px] font-black uppercase tracking-[0.2em] text-orange-600 font-extrabold">Juice Menu Section</label>
-                          <select 
+                          <SearchSelect 
                             className="w-full appearance-none border border-orange-500/20 rounded-xl sm:rounded-2xl py-2.5 sm:py-3.5 pl-3 sm:pl-4 pr-10 bg-orange-50/20 outline-none focus:border-orange-500 text-[#151515] transition-colors text-[9px] sm:text-[10px] uppercase font-black tracking-wider bg-[url('data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23f97316%22%20stroke-width%3D%223%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpolyline%20points%3D%226%209%2012%2015%2018%209%22%3E%3C%2Fpolyline%3E%3C%2Fsvg%3E')] bg-[length:14px_14px] bg-[right_14px_center] bg-no-repeat" 
                             value={newProduct.subCategory || 'cold-pressed'} 
                             onChange={e => setNewProduct({...newProduct, category: 'fnl juices', subCategory: e.target.value})}
@@ -5224,7 +5225,7 @@ export function AdminDashboard() {
                             {juiceCategories.map(sec => sec ? (
                               <option key={sec.id} value={sec.id}>{sec.name.toUpperCase()}</option>
                             ) : null)}
-                          </select>
+                          </SearchSelect>
                         </div>
                       )}
                     </div>
@@ -6831,7 +6832,7 @@ export function AdminDashboard() {
               </div>
               <div className="flex items-center gap-2 w-full sm:w-auto">
                 <span className="text-[10px] font-black text-muted-foreground uppercase tracking-widest whitespace-nowrap">Change Status:</span>
-                <select 
+                <SearchSelect 
                   value={selectedOrder.status}
                   onChange={(e) => {
                     handleUpdateOrderStatus(selectedOrder.id, e.target.value);
@@ -6841,7 +6842,7 @@ export function AdminDashboard() {
                   className="appearance-none border border-border rounded-lg px-2.5 py-1.5 text-[10px] sm:text-xs bg-white font-extrabold uppercase tracking-widest text-foreground cursor-pointer shadow-sm focus:border-primary outline-none pr-8 bg-[url('data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%2300b853%22%20stroke-width%3D%223%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpolyline%20points%3D%226%209%2012%2015%2018%209%22%3E%3C%2Fpolyline%3E%3C%2Fsvg%3E')] bg-[length:12px_12px] bg-[right_10px_center] bg-no-repeat"
                 >
                   {(selectedOrder.shippingDetails?.address?.includes('Store Pickup') ? PICKUP_STATUS_OPTIONS : STATUS_OPTIONS).map(opt => <option key={opt.value} value={opt.value}>{opt.label.toUpperCase()}</option>)}
-                </select>
+                </SearchSelect>
 
                 <button
                   type="button"
@@ -7573,7 +7574,7 @@ export function AdminDashboard() {
                 <label className="block text-[9px] uppercase font-black tracking-widest text-muted-foreground mb-1.5 flex items-center gap-1.5">
                   <Users className="w-3.5 h-3.5" /> Select Horeca Party / Party Customer
                 </label>
-                <select
+                <SearchSelect
                   value={exportParty}
                   onChange={(e) => setExportParty(e.target.value)}
                   className="appearance-none border border-border/80 rounded-xl px-3 py-2.5 text-[10px] sm:text-xs bg-white focus:border-primary outline-none transition-colors w-full uppercase font-black tracking-wider text-foreground cursor-pointer shadow-sm pr-8 bg-[url('data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%2300b853%22%20stroke-width%3D%223%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpolyline%20points%3D%226%209%2012%2015%2018%209%22%3E%3C%2Fpolyline%3E%3C%2Fsvg%3E')] bg-[length:12px_12px] bg-[right_12px_center] bg-no-repeat"
@@ -7582,7 +7583,7 @@ export function AdminDashboard() {
                   {uniqueB2BParties.map((party, idx) => (
                     <option key={idx} value={party}>{party.toUpperCase()}</option>
                   ))}
-                </select>
+                </SearchSelect>
               </div>
 
               {/* 2. Status Selector */}
@@ -7590,7 +7591,7 @@ export function AdminDashboard() {
                 <label className="block text-[9px] uppercase font-black tracking-widest text-muted-foreground mb-1.5 flex items-center gap-1.5">
                   <Filter className="w-3.5 h-3.5" /> Order Status Filter
                 </label>
-                <select
+                <SearchSelect
                   value={exportStatus}
                   onChange={(e) => setExportStatus(e.target.value)}
                   className="appearance-none border border-border/80 rounded-xl px-3 py-2.5 text-[10px] sm:text-xs bg-white focus:border-primary outline-none transition-colors w-full uppercase font-black tracking-wider text-foreground cursor-pointer shadow-sm pr-8 bg-[url('data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%2300b853%22%20stroke-width%3D%223%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpolyline%20points%3D%226%209%2012%2015%2018%209%22%3E%3C%2Fpolyline%3E%3C%2Fsvg%3E')] bg-[length:12px_12px] bg-[right_12px_center] bg-no-repeat"
@@ -7601,7 +7602,7 @@ export function AdminDashboard() {
                   <option value="processing">PROCESSING ONLY</option>
                   <option value="delivered">DELIVERED ONLY</option>
                   <option value="cancelled">CANCELLED ONLY</option>
-                </select>
+                </SearchSelect>
               </div>
 
               {/* 3. Date Range Selector */}

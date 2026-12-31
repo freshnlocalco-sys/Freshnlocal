@@ -19,6 +19,7 @@ import {
   CheckSquare
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import SearchSelect from './SearchSelect';
 
 export function OffersSettings() {
   const { offer, fetchOffer, updateOffer } = useOffers();
@@ -423,7 +424,7 @@ export function OffersSettings() {
                 <label className="block text-[10px] font-black uppercase tracking-wider text-muted-foreground">
                   Applicable Delivery Method
                 </label>
-                <select
+                <SearchSelect
                   value={formData.deliveryMethodRequired}
                   onChange={(e) => setFormData({ ...formData, deliveryMethodRequired: e.target.value as any })}
                   className="w-full border border-border rounded-xl px-3.5 py-2.5 text-xs bg-white text-foreground focus:border-emerald-600 outline-none font-semibold cursor-pointer"
@@ -431,7 +432,7 @@ export function OffersSettings() {
                   <option value="delivery">🚗 Home Delivery Only (Standard)</option>
                   <option value="pickup">🏪 Store Pickup Only</option>
                   <option value="any">✨ Any Delivery Method (Both Delivery & Pickup)</option>
-                </select>
+                </SearchSelect>
                 <span className="text-[10px] text-muted-foreground block font-medium">Controls whether pickup orders also qualify.</span>
               </div>
             </div>
@@ -694,7 +695,7 @@ export function OffersSettings() {
                   />
                 </div>
                 
-                <select
+                <SearchSelect
                   value={selectedCategory}
                   onChange={(e) => setSelectedCategory(e.target.value)}
                   className="border border-border rounded-xl px-3 py-2 text-xs bg-white text-foreground focus:border-emerald-600 outline-none font-semibold cursor-pointer min-w-[140px]"
@@ -703,7 +704,7 @@ export function OffersSettings() {
                   {activeCartCategories.map(cat => (
                     <option key={cat} value={cat}>{cat}</option>
                   ))}
-                </select>
+                </SearchSelect>
               </div>
 
               {/* Products List Scroll Container */}
